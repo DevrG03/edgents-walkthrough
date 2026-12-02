@@ -1,0 +1,885 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edgents: interactive walkthrough</title>
+<style>
+  :root { --ink:#1a1a1a; --mute:#666; --line:#d0d0d0; --bg:#fff; --blue:#2b6cb0; --orange:#c05621; --green:#2f855a; --soft:#f4f6f8; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 Georgia, 'Times New Roman', serif; }
+  main { max-width:1040px; margin:0 auto; padding:16px; }
+  h1 { font-size:22px; margin:4px 0 2px; }
+  .sub { color:var(--mute); font-size:14px; margin-bottom:10px; }
+  #chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+  #chips button { font:13px Georgia, serif; padding:4px 9px; border:1px solid var(--line); background:var(--bg); color:var(--ink); border-radius:14px; cursor:pointer; }
+  #chips button.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  #chips button.done { border-color:var(--ink); }
+  canvas { width:100%; height:auto; border:1px solid var(--line); border-radius:6px; display:block; background:#fff; }
+  #ctl { display:flex; gap:8px; align-items:center; margin:10px 0; flex-wrap:wrap; }
+  #ctl button { font:15px Georgia, serif; padding:6px 14px; border:1px solid var(--ink); background:#fff; color:var(--ink); border-radius:4px; cursor:pointer; }
+  #ctl button:hover { background:var(--soft); }
+  #ctl span { color:var(--mute); font-size:13px; margin-left:auto; }
+  #panel { padding-top:10px; }
+  #tabs { display:flex; gap:8px; margin:8px 0 6px; flex-wrap:wrap; }
+  #tabs button { font:bold 14px Georgia, serif; padding:7px 14px; border:1.5px solid var(--ink); background:#fff; color:var(--ink); border-radius:4px; cursor:pointer; }
+  #tabs button.on { background:var(--ink); color:#fff; }
+  #count { font:14px ui-monospace, Menlo, monospace; }
+  #track { height:3px; background:var(--line); } #bar { height:3px; background:var(--ink); transition:width .3s; }
+  :fullscreen main { max-width:min(97vw, calc((100vh - 60px) * 1.62)); }
+  :fullscreen body, :fullscreen #panel li { font-size:19px; } :fullscreen #panel h2 { font-size:24px; } :fullscreen #shape { font-size:16px; }
+  :fullscreen h1 { display:none; }
+  #panel h2 { font-size:19px; margin:0 0 2px; }
+  #shape { font:14px ui-monospace, Menlo, monospace; color:var(--blue); margin-bottom:6px; }
+  #panel ul { margin:6px 0 0 18px; padding:0; }
+  #panel li { margin-bottom:4px; }
+  code { font:13px ui-monospace, Menlo, monospace; background:var(--soft); padding:1px 4px; border-radius:3px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Edgents: from voice to victim report</h1>
+<div id="tabs"></div>
+<div class="sub" id="sub"></div>
+<div id="chips"></div>
+<canvas id="cv"></canvas>
+<div id="ctl">
+  <button id="prev">◀ Prev</button>
+  <button id="play">▶ Play all</button>
+  <button id="next">Next ▶</button>
+  <button id="replay">↻ Replay step</button>
+  <button id="fs">⛶ Fullscreen</button>
+  <b id="count"></b>
+  <span>Keys: ← → step · space play · R replay · F fullscreen · 1 2 3 chapters</span>
+</div>
+<div id="track"><div id="bar"></div></div>
+<div id="panel"><h2 id="ttl"></h2><div id="shape"></div><div id="txt"></div></div>
+</main>
+<script>
+const W = 1000, H = 440, INK = '#1a1a1a', MUTE = '#666', BLUE = '#2b6cb0', ORANGE = '#c05621', GREEN = '#2f855a', LINE = '#d0d0d0';
+const cv = document.getElementById('cv'), C = cv.getContext('2d');
+const dpr = Math.max(2, window.devicePixelRatio || 1);   // 2x at least, so fullscreen stays sharp
+cv.width = W * dpr; cv.height = H * dpr; C.scale(dpr, dpr);
+
+// ---------- helpers
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const seg = (p, a, b) => clamp((p - a) / (b - a));           // progress of a sub-interval
+const ease = p => p * p * (3 - 2 * p);
+const rnd = i => { const s = Math.sin(i * 12.9898) * 43758.5453; return s - Math.floor(s); };
+function T(s, x, y, o = {}) {
+  C.font = `${o.b ? 'bold ' : ''}${o.s || 14}px ${o.mono ? 'ui-monospace, Menlo, monospace' : "Georgia, 'Times New Roman', serif"}`;
+  C.fillStyle = o.c || INK; C.textAlign = o.a || 'center'; C.textBaseline = 'middle'; C.globalAlpha = o.al ?? 1;
+  C.fillText(s, x, y); C.globalAlpha = 1;
+}
+function box(x, y, w, h, o = {}) {
+  C.globalAlpha = o.al ?? 1;
+  if (o.f) { C.fillStyle = o.f; C.fillRect(x, y, w, h); }
+  C.strokeStyle = o.st || INK; C.lineWidth = o.lw || 1.2; C.setLineDash(o.dash || []); C.strokeRect(x, y, w, h);
+  C.setLineDash([]); C.globalAlpha = 1;
+}
+function label(s, x, y, w, h, o = {}) { box(x, y, w, h, o); const L = String(s).split('\n'), lh = (o.s || 13) * 1.25; L.forEach((t, i) => T(t, x + w / 2, y + h / 2 + (i - (L.length - 1) / 2) * lh, { s: o.s || 13, c: o.c, al: o.al, b: o.b })); }
+function arrow(x1, y1, x2, y2, o = {}) {
+  C.globalAlpha = o.al ?? 1; C.strokeStyle = C.fillStyle = o.c || INK; C.lineWidth = o.lw || 1.3;
+  C.beginPath(); C.moveTo(x1, y1); C.lineTo(x2, y2); C.stroke();
+  const a = Math.atan2(y2 - y1, x2 - x1);
+  C.beginPath(); C.moveTo(x2, y2); C.lineTo(x2 - 8 * Math.cos(a - .4), y2 - 8 * Math.sin(a - .4)); C.lineTo(x2 - 8 * Math.cos(a + .4), y2 - 8 * Math.sin(a + .4)); C.fill();
+  C.globalAlpha = 1;
+}
+function line(x1, y1, x2, y2, c, al, lw) { C.globalAlpha = al; C.strokeStyle = c; C.lineWidth = lw || 1; C.beginPath(); C.moveTo(x1, y1); C.lineTo(x2, y2); C.stroke(); C.globalAlpha = 1; }
+
+// speech envelope over the clip, u in 0..1: two commands with a pause between them
+function env(u) {
+  let a = 0;
+  if (u > .05 && u < .42) a = Math.sin((u - .05) / .37 * Math.PI) ** .4;
+  if (u > .52 && u < .95) a = Math.sin((u - .52) / .43 * Math.PI) ** .4;
+  return a * (.45 + .55 * Math.sin(u * 75) ** 2);
+}
+function wave(x0, yc, w, h, upto, c) {
+  C.strokeStyle = c || INK; C.lineWidth = 1; C.beginPath();
+  for (let px = 0; px < w * upto; px++) {
+    const u = px / w, amp = env(u) * Math.abs(Math.sin(u * 2100) * .6 + Math.sin(u * 3400 + 1) * .4) * h;
+    C.moveTo(x0 + px, yc - amp); C.lineTo(x0 + px, yc + amp);
+  }
+  C.stroke();
+}
+// a row of n frame cells; fill(j) gives an alpha 0..1 for cell j
+function cells(x0, y, n, cw, ch, fill, col) {
+  for (let j = 0; j < n; j++) {
+    C.fillStyle = col || BLUE; C.globalAlpha = clamp(fill(j)); C.fillRect(x0 + j * cw, y, cw - 2, ch); C.globalAlpha = 1;
+    C.strokeStyle = INK; C.lineWidth = .8; C.strokeRect(x0 + j * cw, y, cw - 2, ch);
+  }
+}
+const N = 30, X0 = 80, CW = 28;                       // 30 drawn cells stand for the 150 real frames
+const inCmd = j => (j >= 1 && j <= 12) ? 1 : (j >= 16 && j <= 28) ? 2 : 0;
+const cellEnv = j => .15 + .75 * env((j + .5) / N);
+
+const CH_EDGENT = (() => {
+// ---------- stages
+const ACT = ['TAKEOFF', 'LAND', 'GOTO', 'HOVER', 'STOP', 'MOVE', 'CHANGE_ALT', 'SEARCH', 'ROTATE', 'CONTROL'];
+const JSON_OUT = `{
+  "steps": [
+    {"action": "TAKEOFF",
+     "roles": {"altitude": {"value": 30, "unit": "M"}}},
+    {"action": "MOVE",
+     "roles": {"direction": "NORTH",
+               "distance": {"value": 200, "unit": "M"}}}
+  ],
+  "overall_confidence": 0.91,
+  "exist_prob": [0.999, 0.998, 0.00002, 0.000001]
+}`;
+
+const STAGES = [
+{ chip: 'Voice', ttl: '1. The voice: a waveform', shape: 'x : 48,000 samples  (3 s × 16,000 per second)',
+  txt: ['The microphone measures air pressure 16,000 times per second. A 3 s command is just a list of 48,000 numbers.',
+        'You can see the two commands as two bursts with a short pause between them.',
+        'Nothing is cut or padded: Edgent works on the clip at its own length (Whisper normally pads to 30 s, which cost 17× more time on the Pi).'],
+  draw(p) {
+    wave(60, 200, 880, 110, ease(p));
+    line(60, 200, 940, 200, LINE, 1);
+    T('"take off to thirty metres"', 60 + 880 * .235, 345, { s: 15, al: seg(p, .2, .4) });
+    T('"then fly north two hundred metres"', 60 + 880 * .735, 345, { s: 15, al: seg(p, .6, .8) });
+    T('pause', 60 + 880 * .47, 320, { s: 12, c: MUTE, al: seg(p, .45, .6) });
+    T(`${Math.round(ease(p) * 48000).toLocaleString()} samples`, 940, 50, { a: 'right', mono: 1, c: BLUE });
+    T('0 s', 60, 380, { s: 12, c: MUTE }); T('3 s', 940, 380, { s: 12, c: MUTE });
+  } },
+
+{ chip: 'Log-mel', ttl: '2. Log-mel spectrogram: which pitches are present, every 10 ms', shape: '48,000 samples  →  300 frames × 80 mel bins',
+  txt: ['A 25 ms window (400 samples) slides along the audio in 10 ms steps (160 samples). That gives 100 frames per second.',
+        'For each window an FFT measures the energy at each frequency. The energies are grouped into 80 mel bins (spaced like human hearing) and a log is taken.',
+        'Formula: <code>M = log10(max(Fᵀ·|STFT(x)|², 1e-10))</code>, then scaled to roughly −1…1.',
+        'Dark = loud. The horizontal bands are the resonances of the voice; they change as the words change.'],
+  draw(p) {
+    const e = ease(p), x0 = 60, w = 880;
+    wave(x0, 70, w, 40, 1, '#999');
+    box(x0 + e * (w - 22), 25, 22, 90, { st: ORANGE, lw: 2 });
+    T('25 ms window, moves 10 ms per step', x0 + e * (w - 22) + 11, 14, { s: 12, c: ORANGE, a: e > .8 ? 'right' : e < .15 ? 'left' : 'center' });
+    const cols = 150, rows = 40, cw = w / cols, y0 = 150, ch = 240 / rows;
+    for (let c = 0; c < cols * e; c++) for (let r = 0; r < rows; r++) {
+      const u = c / cols, f = r / rows;
+      const v = env(u) * (.25 + .75 * Math.max(Math.exp(-((f - (.22 + .12 * Math.sin(u * 40))) ** 2) * 90), .8 * Math.exp(-((f - (.55 + .1 * Math.cos(u * 31))) ** 2) * 70))) + .05 * rnd(c * 97 + r);
+      C.fillStyle = BLUE; C.globalAlpha = clamp(v); C.fillRect(x0 + c * cw, y0 + (rows - 1 - r) * ch, cw + .5, ch + .5);
+    }
+    C.globalAlpha = 1; box(x0, y0, w, 240);
+    T('80 mel bins', x0, y0 - 12, { s: 12, c: MUTE, a: 'left' }); T('low', 54, y0 + 232, { s: 11, c: MUTE, a: 'right' }); T('high', 54, y0 + 8, { s: 11, c: MUTE, a: 'right' });
+    T(`${Math.round(e * 300)} of 300 frames`, 940, 410, { a: 'right', mono: 1, c: BLUE });
+  } },
+
+{ chip: 'Whisper conv', ttl: '3. Whisper convolutions: 100 → 50 frames per second', shape: '300 × 80  →  300 × 384  →  150 × 384',
+  txt: ['Conv 1 (kernel 3, stride 1, GELU) looks at 3 neighbouring frames and widens each from 80 to 384 numbers.',
+        'Conv 2 (kernel 3, stride 2, GELU) keeps every second position, so 300 frames become 150. Each frame now covers 20 ms.',
+        'A position vector is added to every frame so later layers know the order. We cut the position table to the clip length.',
+        'Rule of thumb: <code>T = samples / 320</code>. For 3 s: 48,000 / 320 = 150 frames.'],
+  draw(p) {
+    const n = 40, x0 = 150, cw = 20, tag = (t, y, al) => { C.font = "13px Georgia"; const w = C.measureText(t).width + 16; C.globalAlpha = al; C.fillStyle = '#fff'; C.fillRect(550 - w / 2, y - 11, w, 22); C.globalAlpha = 1; T(t, 550, y, { s: 13, c: ORANGE, al }); }, a1 = seg(p, 0, .3), a2 = seg(p, .3, .6), a3 = seg(p, .6, 1);
+    T('300 frames × 80', 140, 65, { s: 12, a: 'right', c: MUTE, al: a1 }); C.globalAlpha = a1; cells(x0, 55, n, cw, 20, j => .15 + .7 * env(j / n)); C.globalAlpha = 1;
+    for (let j = 0; j < n * a2; j++) for (const d of [-1, 0, 1]) if (j + d >= 0 && j + d < n) line(x0 + (j + d) * cw + 9, 75, x0 + j * cw + 9, 145, ORANGE, .25);
+    tag('Conv1d  k=3, stride 1, GELU', 110, a2); T('300 frames × 384', 140, 175, { s: 12, a: 'right', c: MUTE, al: a2 }); C.globalAlpha = a2; cells(x0, 145, n, cw, 60, j => .15 + .7 * env(j / n)); C.globalAlpha = 1;
+    for (let j = 0; j < (n / 2) * a3; j++) { line(x0 + (2 * j) * cw + 9, 205, x0 + j * 2 * cw + 19, 275, ORANGE, .5); line(x0 + (2 * j + 1) * cw + 9, 205, x0 + j * 2 * cw + 19, 275, ORANGE, .5); }
+    tag('Conv1d  k=3, stride 2, GELU   + positions', 240, a3); T('150 frames × 384', 140, 305, { s: 12, a: 'right', c: MUTE, al: a3 });
+    for (let j = 0; j < (n / 2) * a3; j++) { C.fillStyle = BLUE; C.globalAlpha = .15 + .7 * env(j * 2 / n); C.fillRect(x0 + j * 2 * cw, 275, 2 * cw - 2, 60); C.globalAlpha = 1; C.strokeStyle = INK; C.strokeRect(x0 + j * 2 * cw, 275, 2 * cw - 2, 60); }
+    T('each frame = 20 ms of speech', 550, 365, { s: 13, al: seg(p, .85, 1) });
+    T('(40 cells drawn; each stands for several real frames)', 550, 410, { s: 11, c: MUTE });
+  } },
+
+{ chip: 'Whisper layers', ttl: '4. Four Whisper Transformer layers (frozen)', shape: '150 × 384  →  H : 150 × 384',
+  txt: ['Each layer lets every frame look at every other frame (self-attention, 6 heads) and then passes it through a small network (MLP, 1536 wide).',
+        'After 4 layers each frame knows about its whole context: the same sound means different things in "fifteen" and "fifty".',
+        'These 8.2M parameters come from Whisper tiny, fine-tuned once on our commands and then <b>frozen</b>. They are not trained with Edgent.',
+        'On the Pi this encoder takes about 120 ms.'],
+  draw(p) {
+    const layer = Math.min(4, Math.floor(p * 4) + 1), q = p >= 1 ? 1 : (p * 4) % 1, f = Math.min(N - 1, Math.floor(q * N));
+    T(`Transformer layer ${layer} of 4`, 500, 40, { s: 16, b: 1 });
+    T('frozen: weights do not change during Edgent training', 500, 64, { s: 12, c: MUTE });
+    cells(X0, 250, N, CW, 46, cellEnv);
+    for (let j = 0; j < N; j++) if (j !== f) {
+      const al = .06 + .6 * rnd(f * 31 + j + layer * 7) ** 3, xa = X0 + f * CW + 13, xb = X0 + j * CW + 13;
+      C.globalAlpha = al; C.strokeStyle = ORANGE; C.lineWidth = 1.4; C.beginPath(); C.moveTo(xa, 250); C.quadraticCurveTo((xa + xb) / 2, 250 - Math.min(150, Math.abs(xa - xb) * .55) - 12, xb, 250); C.stroke(); C.globalAlpha = 1;
+    }
+    box(X0 + f * CW - 1, 248, CW, 50, { st: ORANGE, lw: 2.5 });
+    T('this frame attends to all the others; line strength = attention weight', 500, 330, { s: 13, c: ORANGE });
+    for (let l = 0; l < 4; l++) label(`L${l + 1}`, 410 + l * 46, 370, 40, 26, { f: l < layer - 1 || p >= 1 ? '#1a1a1a' : l === layer - 1 ? '#fbd38d' : '#fff', c: l < layer - 1 || p >= 1 ? '#fff' : INK });
+    T('output  H : 150 × 384', 500, 418, { s: 13, mono: 1, c: BLUE, al: seg(p, .9, 1) });
+  } },
+
+{ chip: 'Projection', ttl: '5. Normalise and project: 384 → 192', shape: 'H : 150 × 384  →  U : 150 × 192     (73,920 trained parameters)',
+  txt: ['First trained layer of Edgent. Each of the 384 numbers is normalised: subtract its mean μ, divide by its standard deviation σ (measured on 50,440 validation frames).',
+        'Then one linear layer mixes the 384 numbers down to 192: <code>u = W·(h − μ)/σ + b</code>, with W of size 192 × 384.',
+        'Why: 192 is the working width of the rest of the model. Halving the width cuts the cost of every later layer.'],
+  draw(p) {
+    const a = seg(p, 0, .3), b = seg(p, .3, .65), c = seg(p, .65, 1);
+    const col = (x, n, hh, al) => { for (let i = 0; i < n; i++) { C.fillStyle = BLUE; C.globalAlpha = al * (.15 + .8 * rnd(i * 3 + x)); C.fillRect(x, 60 + i * (hh / n), 34, hh / n - 1); } C.globalAlpha = al; C.strokeStyle = INK; C.strokeRect(x, 60, 34, hh); C.globalAlpha = 1; };
+    col(120, 48, 320, a); T('one frame', 137, 40, { s: 12, c: MUTE, al: a }); T('384 numbers', 137, 400, { s: 13, mono: 1, c: BLUE, al: a });
+    arrow(170, 220, 300, 220, { al: b }); label('(h − μ) / σ', 300, 195, 130, 50, { al: b, f: '#fff' }); T('normalise', 365, 180, { s: 12, c: ORANGE, al: b });
+    arrow(430, 220, 520, 220, { al: b });
+    C.globalAlpha = b; for (let i = 0; i < 8; i++) for (let j = 0; j < 16; j++) { C.fillStyle = ORANGE; C.globalAlpha = b * (.1 + .7 * rnd(i * 16 + j + 5)); C.fillRect(520 + j * 10, 180 + i * 10, 9, 9); } C.globalAlpha = b; C.strokeStyle = INK; C.strokeRect(520, 180, 160, 80); C.globalAlpha = 1;
+    T('W : 192 × 384   (+ bias)', 600, 165, { s: 12, c: ORANGE, al: b }); T('Linear', 600, 278, { s: 12, c: MUTE, al: b });
+    arrow(680, 220, 800, 220, { al: c });
+    C.save(); C.translate(0, 80); col(820, 24, 160, c); C.restore();
+    T('192 numbers', 837, 320, { s: 13, mono: 1, c: BLUE, al: c });
+    T('done for all 150 frames', 837, 345, { s: 12, c: MUTE, al: c });
+  } },
+
+{ chip: 'Mamba-3 × 6', ttl: '6. Six bidirectional Mamba-3 layers', shape: 'U : 150 × 192  →  E : 150 × 192     (3,225,168 trained parameters)',
+  txt: ['A Mamba-3 block reads the frames in order and carries a memory (the state S) from frame to frame: <code>S_t = α_t·S_{t−1} + (new input)</code>. α decides how fast old information fades.',
+        'Each layer has two blocks: one scans left → right, the other scans the reversed frames right → left. So every frame gets context from both sides.',
+        'The two results are concatenated (384), a linear layer brings them back to 192, and the result is <b>added</b> to the input (residual).',
+        'Six such layers = 12 Mamba-3 blocks. Inside: 6 heads × 64 channels, state size 16. On the Pi this part takes about 225 ms.',
+        'In a same-size test, Mamba-3 scored 96.7% and a Transformer 95.3%.'],
+  draw(p) {
+    const layer = Math.min(6, Math.floor(p * 6) + 1), q = p >= 1 ? 1 : (p * 6) % 1, Wd = N * CW;
+    T(`Layer ${layer} of 6`, 500, 28, { s: 16, b: 1 });
+    T('input U', 70, 78, { s: 12, a: 'right', c: MUTE }); cells(X0, 60, N, CW, 34, cellEnv);
+    // forward lane
+    const xf = X0 + q * Wd, xb = X0 + Wd - q * Wd;
+    T('forward', 70, 155, { s: 12, a: 'right', c: BLUE }); line(X0, 155, X0 + Wd, 155, LINE, 1);
+    const g1 = C.createLinearGradient(X0, 0, xf, 0); g1.addColorStop(0, 'rgba(43,108,176,0)'); g1.addColorStop(1, 'rgba(43,108,176,.55)'); C.fillStyle = g1; C.fillRect(X0, 143, xf - X0, 24);
+    C.fillStyle = BLUE; C.beginPath(); C.arc(xf, 155, 12, 0, 7); C.fill(); T('S', xf, 155, { s: 12, c: '#fff', b: 1 });
+    T('state remembers everything to the left →', X0 + 4, 128, { s: 12, c: BLUE, a: 'left' });
+    // backward lane
+    T('backward', 70, 235, { s: 12, a: 'right', c: ORANGE }); line(X0, 235, X0 + Wd, 235, LINE, 1);
+    const g2 = C.createLinearGradient(xb, 0, X0 + Wd, 0); g2.addColorStop(0, 'rgba(192,86,33,.55)'); g2.addColorStop(1, 'rgba(192,86,33,0)'); C.fillStyle = g2; C.fillRect(xb, 223, X0 + Wd - xb, 24);
+    C.fillStyle = ORANGE; C.beginPath(); C.arc(xb, 235, 12, 0, 7); C.fill(); T('S', xb, 235, { s: 12, c: '#fff', b: 1 });
+    T('← state remembers everything to the right', X0 + Wd - 4, 262, { s: 12, c: ORANGE, a: 'right' });
+    T('concatenate (384)  →  Linear to 192  →  add to input (residual)', 500, 300, { s: 13 });
+    T('output', 70, 348, { s: 12, a: 'right', c: MUTE });
+    cells(X0, 330, N, CW, 34, j => { const done = (j + .5) / N < q && (j + .5) / N > 1 - q; return (layer > 1 || done || p >= 1) ? cellEnv(j) * (done || p >= 1 ? 1 : .45) : .05; }, GREEN);
+    for (let l = 0; l < 6; l++) label(`${l + 1}`, 395 + l * 36, 385, 30, 24, { f: l < layer - 1 || p >= 1 ? '#1a1a1a' : l === layer - 1 ? '#fbd38d' : '#fff', c: l < layer - 1 || p >= 1 ? '#fff' : INK });
+    T('E : 150 × 192', 800, 397, { s: 13, mono: 1, c: BLUE, al: seg(p, .92, 1) });
+  } },
+
+{ chip: 'Step queries', ttl: '7. Four step queries: find each command', shape: 'E : 150 × 192  →  c₁…c₄ : 4 × 192     (148,417 trained parameters, with the gate)',
+  txt: ['Four learned vectors s₁…s₄, one per possible command in the sentence (k = 4 because we allow up to 4 chained commands).',
+        'Each query looks over all 150 frames with cross-attention (4 heads) and takes a weighted average of them: <code>c_k = MHA(s_k, E)</code>.',
+        'Query 1 learns to focus on the first command, query 2 on the second. Queries 3 and 4 find nothing here.',
+        'No query reads another query\'s answer. That is why an unusual order of commands does not break the model (it kept 96.2% of its accuracy on unseen orders; a step-by-step decoder kept 6.8%).'],
+  draw(p) {
+    T('E', 66, 85, { s: 13, a: 'right', c: MUTE });
+    for (let j = 0; j < N; j++) if (inCmd(j)) { C.fillStyle = inCmd(j) === 1 ? '#e6f0fa' : '#fbe9dd'; C.fillRect(X0 + j * CW - 1, 52, CW, 62); }
+    cells(X0, 62, N, CW, 42, cellEnv);
+    T('command 1: "take off to thirty metres"', X0 + 6.5 * CW + 13, 40, { s: 12, c: BLUE }); T('command 2: "fly north two hundred metres"', X0 + 22 * CW + 13, 40, { s: 12, c: ORANGE });
+    const qx = [200, 400, 600, 800], col = [BLUE, ORANGE, '#999', '#999'];
+    for (let k = 0; k < 4; k++) {
+      const a = seg(p, k * .2, k * .2 + .25);
+      for (let j = 0; j < N; j++) {
+        const w = k === 0 ? Math.exp(-((j - 7) ** 2) / 18) : k === 1 ? Math.exp(-((j - 22) ** 2) / 20) : .07;
+        if (w > .03) line(qx[k], 270, X0 + j * CW + 13, 104, col[k], a * w * .9, 1 + 2 * w);
+      }
+      label(`query s${'₁₂₃₄'[k]}`, qx[k] - 55, 270, 110, 38, { f: '#fff', st: col[k], lw: 2, al: .3 + .7 * a });
+      arrow(qx[k], 308, qx[k], 350, { al: a, c: col[k] });
+      label(`c${'₁₂₃₄'[k]}  (192 numbers)`, qx[k] - 70, 350, 140, 34, { f: k < 2 ? (k ? '#fbe9dd' : '#e6f0fa') : '#f4f4f4', al: a });
+      T(['summary of command 1', 'summary of command 2', 'nothing found', 'nothing found'][k], qx[k], 402, { s: 12, c: k < 2 ? INK : MUTE, al: a });
+    }
+  } },
+
+{ chip: 'Existence gate', ttl: '8. Existence gate: how many commands were said?', shape: 'c₁…c₄  →  e₁…e₄  (4 probabilities)  →  n',
+  txt: ['One tiny classifier per slot: <code>e_k = sigmoid(wᵀ·c_k + b)</code> = the probability that command k exists.',
+        'Slots above 0.5 are kept, in order: <code>n = max{k : e₁…e_k ≥ 0.5}</code>. Here n = 2.',
+        'If e₁ is below 0.5 then n = 0: the audio is <b>not a command</b> (someone chatting, a question, noise) and nothing is sent to the drones.',
+        'This loss has the largest weight in training (2×), because every later decision depends on it.'],
+  draw(p) {
+    const e = [0.999, 0.998, 0.00002, 0.000001], x = [200, 400, 600, 800], base = 330, hh = 220;
+    line(120, base, 880, base, INK, 1);
+    C.setLineDash([6, 4]); line(120, base - hh * .5, 880, base - hh * .5, ORANGE, 1, 1.5); C.setLineDash([]);
+    T('threshold 0.5', 884, base - hh * .5, { s: 12, c: ORANGE, a: 'left' });
+    for (let k = 0; k < 4; k++) {
+      const a = ease(seg(p, k * .15, k * .15 + .3)), h = Math.max(2, e[k] * hh * a);
+      C.fillStyle = e[k] > .5 ? GREEN : '#bbb'; C.fillRect(x[k] - 40, base - h, 80, h); box(x[k] - 40, base - h, 80, h);
+      T(`e${'₁₂₃₄'[k]} = ${e[k]}`, x[k], base - h - 16, { s: 14, mono: 1, al: a });
+      T(e[k] > .5 ? 'exists ✓' : 'no command ✗', x[k], base + 20, { s: 13, c: e[k] > .5 ? GREEN : MUTE, al: seg(p, .6, .8) });
+    }
+    T('n = 2 commands  →  only c₁ and c₂ go on to the frame heads', 500, 400, { s: 16, b: 1, al: seg(p, .8, 1) });
+    T('probability', 110, 60, { s: 12, c: MUTE, a: 'right' });
+  } },
+
+{ chip: 'Frame heads', ttl: '9. Frame heads: action and roles of each command', shape: 'c_k  →  action (10)  ·  roles present (13)  ·  closed role values (7 lists)',
+  txt: ['Each kept c_k goes through small classifiers, all at the same time:',
+        '<b>Action</b>: softmax over the 10 actions. <b>Roles present</b>: 13 yes/no answers (only the roles this action allows are used).',
+        '<b>Closed roles</b>: for roles with a fixed list of values (direction, vertical, to/by, shape, target, turn, control), a softmax picks the value, e.g. direction = NORTH.',
+        'Numbers (altitude, distance, duration, size, angle, index) cannot be a fixed list, so they go to the number reader (next step).'],
+  draw(p) {
+    const panel = (x, name, win, col, roles, extra) => {
+      box(x, 20, 450, 400, { st: LINE });
+      T(name, x + 14, 40, { s: 15, b: 1, a: 'left', c: col });
+      T('action (softmax over 10)', x + 14, 64, { s: 12, c: MUTE, a: 'left' });
+      const g = ease(seg(p, 0, .45));
+      ACT.forEach((a, i) => {
+        const pr = i === win ? .997 : .0004 * rnd(i + x), y = 78 + i * 21;
+        T(a, x + 104, y + 8, { s: 11, a: 'right', mono: 1, c: i === win ? INK : MUTE, b: i === win });
+        C.fillStyle = i === win ? col : '#ccc'; C.fillRect(x + 110, y, Math.max(2, 120 * pr * g), 15);
+        if (i === win) T('0.997', x + 110 + 120 * g + 6, y + 8, { s: 11, a: 'left', mono: 1, al: g });
+      });
+      const r = seg(p, .45, .75);
+      T('roles present (yes/no each)', x + 290, 64, { s: 12, c: MUTE, a: 'left', al: r });
+      roles.forEach((s, i) => label(s, x + 290, 80 + i * 34, 140, 26, { f: '#e9f5ee', st: GREEN, al: r, s: 12 }));
+      const c = seg(p, .75, 1);
+      extra(x, c);
+    };
+    panel(40, 'c₁  →', 0, BLUE, ['altitude ✓  0.99'], (x, c) => {
+      T('altitude is a number', x + 290, 300, { s: 13, a: 'left', al: c }); T('→ number reader', x + 290, 322, { s: 13, a: 'left', c: ORANGE, al: c });
+      T('result so far:  TAKEOFF( altitude = ? )', x + 225, 392, { s: 13, mono: 1, al: c });
+    });
+    panel(510, 'c₂  →', 5, ORANGE, ['direction ✓  0.99', 'distance ✓  0.99'], (x, c) => {
+      T('direction (closed list, softmax)', x + 290, 170, { s: 12, c: MUTE, a: 'left', al: c });
+      ['NORTH', 'SOUTH', 'EAST', 'FORWARD'].forEach((d, i) => { const y = 184 + i * 19; T(d, x + 352, y + 7, { s: 10, a: 'right', mono: 1, al: c, b: !i }); C.globalAlpha = c; C.fillStyle = i ? '#ccc' : ORANGE; C.fillRect(x + 356, y, i ? 2 : 60 * c, 13); C.globalAlpha = 1; });
+      T('0.98', x + 422, 191, { s: 10, a: 'left', mono: 1, al: c });
+      T('distance is a number', x + 290, 300, { s: 13, a: 'left', al: c }); T('→ number reader', x + 290, 322, { s: 13, a: 'left', c: ORANGE, al: c });
+      T('result so far:  MOVE( direction = NORTH, distance = ? )', x + 225, 392, { s: 13, mono: 1, al: c });
+    });
+  } },
+
+{ chip: 'Number reader', ttl: '10. Number reader: digit by digit', shape: 'c_k + role  →  h  →  digit count (4) · unit · 5 places × 11 classes',
+  txt: ['Shown for "two hundred metres" (distance of command 2). The same reader is used for every numeric role.',
+        '<b>Role query</b>: add the embedding of the role (distance) to c₂ and attend to the audio again. The result h is a vector for "this number".',
+        '<b>From h</b>: one classifier gives the number of integer digits (1 to 4), another gives the unit (M or KM for distance).',
+        '<b>Five place queries</b> (thousands, hundreds, tens, ones, tenths) attend to the audio and to each other. Each picks one of 11 classes: 0–9 or blank.',
+        'The decoder picks the length that best fits the digit count <i>and</i> the digits together, so "forty-five" cannot become 445. Reading digits lets the model output numbers it never heard in training (97.6% on unseen numbers).'],
+  draw(p) {
+    const a = seg(p, 0, .25), b = seg(p, .25, .45), d = seg(p, .9, 1);
+    label('c₂', 40, 40, 70, 40, { f: '#fbe9dd', al: a }); T('+', 128, 60, { s: 18, al: a });
+    label('role embedding: distance', 146, 40, 190, 40, { f: '#fff', al: a }); arrow(336, 60, 390, 60, { al: a });
+    label('attend to audio E again  + MLP', 390, 40, 240, 40, { f: '#fff', al: a }); arrow(630, 60, 690, 60, { al: a });
+    label('h  = "this number"', 690, 40, 190, 40, { f: '#e6f0fa', st: BLUE, lw: 2, al: a });
+    // digit count + unit
+    T('how many integer digits?', 150, 125, { s: 13, al: b });
+    [.002, .004, .99, .004].forEach((v, i) => { const y = 142 + i * 24; T(`${i + 1}`, 60, y + 9, { s: 12, mono: 1, al: b }); C.globalAlpha = b; C.fillStyle = v > .5 ? GREEN : '#ccc'; C.fillRect(74, y, Math.max(2, 150 * v * ease(b)), 17); C.globalAlpha = 1; if (v > .5) T('0.99', 232, y + 9, { s: 11, mono: 1, a: 'left', al: b }); });
+    T('unit?', 150, 258, { s: 13, al: b });
+    [['M', .99], ['KM', .01]].forEach(([u, v], i) => { const y = 274 + i * 24; T(u, 60, y + 9, { s: 12, mono: 1, al: b }); C.globalAlpha = b; C.fillStyle = v > .5 ? GREEN : '#ccc'; C.fillRect(74, y, Math.max(2, 150 * v * ease(b)), 17); C.globalAlpha = 1; });
+    // place queries
+    T('5 place queries: each attends to the audio and to the other places', 640, 125, { s: 13, al: seg(p, .4, .5) });
+    const pl = ['thousands', 'hundreds', 'tens', 'ones', 'tenths'], dg = ['blank', '2', '0', '0', 'blank'];
+    pl.forEach((n, i) => {
+      const al = seg(p, .45 + i * .08, .55 + i * .08), x = 400 + i * 100;
+      box(x, 150, 84, 84, { f: dg[i] === 'blank' ? '#f4f4f4' : '#e9f5ee', st: dg[i] === 'blank' ? '#999' : GREEN, lw: 2, al: .25 + .75 * al });
+      T(dg[i], x + 42, 192, { s: dg[i] === 'blank' ? 15 : 36, b: dg[i] !== 'blank', c: dg[i] === 'blank' ? MUTE : INK, al });
+      T(n, x + 42, 250, { s: 12, c: MUTE });
+      if (i < 4) { C.globalAlpha = .5 * al; C.strokeStyle = ORANGE; C.beginPath(); C.arc(x + 92, 150, 14, Math.PI, 0); C.stroke(); C.globalAlpha = 1; }
+    });
+    T('11 classes per place: 0 1 2 3 4 5 6 7 8 9 blank', 640, 280, { s: 12, mono: 1, c: MUTE, al: seg(p, .5, .6) });
+    box(330, 315, 640, 100, { st: INK, al: d, f: '#fff' });
+    T('count = 3  →  use hundreds, tens, ones  →  2 0 0     tenths blank = .0     unit M', 650, 340, { s: 13, al: d });
+    T('distance = 200 M', 650, 372, { s: 20, b: 1, c: GREEN, al: d });
+    T('same reader for altitude in c₁:  blank · blank · 3 · 0 · blank  →  30 M', 650, 400, { s: 12, c: MUTE, al: d });
+  } },
+
+{ chip: 'Output', ttl: '11. Decode: frames + confidence, then the safety checks', shape: 'all head outputs  →  0 to 4 frames + one confidence  →  ground station',
+  txt: ['The decoder takes the most likely answer of every head and builds the frames. This is the model\'s whole output: a small dictionary, shown as JSON.',
+        '<b>Confidence = the weakest decision</b>: the minimum over the gate probabilities and every chosen action, role, digit and unit.',
+        'The ground station executes only if confidence ≥ 0.7, checks ranges (e.g. altitude limits), reads the command back and waits for the operator to say "confirm".',
+        'No text is ever generated and nothing is parsed: every output is a pick from a fixed list, so an invalid command is impossible.',
+        'Whole path on a Raspberry Pi 4: about 0.35 s (encoder 120 ms + head 225 ms). 4,142,874 trained parameters + 8.2M frozen.'],
+  draw(p) {
+    const n = Math.floor(JSON_OUT.length * seg(p, 0, .5)), lines = JSON_OUT.slice(0, n).split('\n');
+    box(30, 20, 520, 300, { f: '#f7f8fa', st: LINE });
+    lines.forEach((l, i) => T(l, 44, 44 + i * 22, { a: 'left', mono: 1, s: 13 }));
+    const c = seg(p, .5, .75), items = [['gate e₁', .999], ['gate e₂', .998], ['1 − e₃', .99998], ['action 1', .997], ['action 2', .997], ['direction', .98], ['digits "200"', .91], ['digits "30"', .96], ['units', .99]];
+    T('confidence = min of all decisions', 770, 34, { s: 14, b: 1, al: c });
+    items.forEach(([k, v], i) => { const y = 54 + i * 26, al = seg(p, .5 + i * .02, .6 + i * .02), mn = v === .91; T(k, 700, y + 9, { a: 'right', s: 12, al, b: mn }); C.globalAlpha = al; C.fillStyle = mn ? ORANGE : '#bbb'; C.fillRect(708, y, 200 * v, 17); C.globalAlpha = 1; T(String(v), 914, y + 9, { a: 'left', s: 11, mono: 1, al, b: mn, c: mn ? ORANGE : INK }); });
+    T('weakest = 0.91', 808, 300, { s: 13, c: ORANGE, al: seg(p, .7, .78) });
+    const g = seg(p, .78, .86), r = seg(p, .86, .94), m = seg(p, .94, 1);
+    label('0.91 ≥ 0.7  ✓  + range checks', 30, 345, 250, 44, { f: '#e9f5ee', st: GREEN, lw: 2, al: g }); arrow(280, 367, 310, 367, { al: r });
+    label('read-back: "Take off to 30 m, then move north 200 m. Confirm?"', 310, 345, 430, 44, { f: '#fff', al: r, s: 12 }); arrow(740, 367, 770, 367, { al: m });
+    label('"confirm" → MISSION to drones', 770, 345, 205, 44, { f: '#1a1a1a', c: '#fff', al: m, s: 12 });
+    T('below 0.7: nothing is executed and the operator is asked to repeat', 500, 415, { s: 12, c: MUTE, al: m });
+  } },
+];
+
+
+return STAGES; })();
+const CH_MAMBA = (() => {
+// ---------- stages (Mamba-3 block internals)
+const BL = '#e6f0fa', OR = '#fbe9dd', GN = '#e9f5ee';
+function bars(x0, y, vals, col, al, sc = 11, w = 18) {
+  line(x0 - 4, y, x0 + vals.length * w + 2, y, MUTE, al);
+  vals.forEach((v, i) => { C.globalAlpha = al; C.fillStyle = v >= 0 ? col : ORANGE; C.fillRect(x0 + i * w, v >= 0 ? y - v * sc : y, w - 3, Math.abs(v) * sc); C.globalAlpha = 1; });
+}
+const raw16 = off => [...Array(16)].map((_, i) => (rnd(i + off) - .5) * 5);
+const normed = v => { const r = Math.sqrt(v.reduce((s, a) => s + a * a, 0) / v.length); return v.map(a => a / r); };
+
+const STAGES = [
+{ chip: 'In-projection', ttl: '1. One linear layer makes everything the block needs', shape: 'one frame: 192 numbers  →  in_proj (192 → 822)  →  z · x · B · C · Δ · A · λ · θ',
+  txt: ['Every frame goes through the same linear layer, <code>in_proj</code> (192 × 822 = 157,824 weights, no bias). Its 822 outputs are cut into 8 pieces.',
+        '<b>x</b> (384) is the content to remember and <b>z</b> (384) is a gate for the output. Inside the block the width is doubled from 192 to 384 (expand = 2).',
+        '<b>B</b> and <b>C</b> (16 each) become the key K and the query Q. <b>Δ, A, λ</b> (6 each, one per head) control the memory: step size, decay, and how to blend this frame with the last. <b>θ</b> (4) are rotation rates.',
+        'Everything is computed from the frame itself. That is what "selective" means: the memory rules change with the input.'],
+  draw(p) {
+    T('one frame', 55, 62, { s: 12, c: MUTE });
+    for (let i = 0; i < 24; i++) { C.fillStyle = BLUE; C.globalAlpha = .15 + .8 * rnd(i * 5); C.fillRect(40, 80 + i * 10, 30, 9); C.globalAlpha = 1; } box(40, 80, 30, 240);
+    T('192', 55, 335, { s: 13, mono: 1, c: BLUE });
+    const a = seg(p, 0, .15); arrow(76, 200, 120, 200, { al: a }); label('in_proj\nLinear 192 → 822', 120, 160, 130, 80, { f: '#fff', st: ORANGE, lw: 2, al: a, s: 12 }); T('157,824 weights', 185, 258, { s: 11, c: MUTE, al: a });
+    arrow(250, 200, 300, 200, { al: a }); line(300, 52, 300, 372, INK, a);
+    const rows = [['z', 384, 'output gate', BLUE], ['x', 384, 'the content to remember (6 heads × 64)', BLUE], ['B', 16, 'becomes the key K', GREEN], ['C', 16, 'becomes the query Q', GREEN], ['Δ', 6, 'step size, one per head', ORANGE], ['A', 6, 'decay rate, one per head', ORANGE], ['λ', 6, 'blend of this and the last frame', ORANGE], ['θ', 4, 'rotation rates, shared by heads', '#805ad5']];
+    rows.forEach(([n, c, m, col], i) => { const al = seg(p, .12 + i * .09, .24 + i * .09), y = 52 + i * 40, w = Math.max(4, c * .72) * ease(al);
+      line(300, y + 14, 318, y + 14, INK, al); T(n, 334, y + 14, { s: 17, b: 1, c: col, al }); C.globalAlpha = al; C.fillStyle = col; C.fillRect(352, y + 3, w, 22); C.globalAlpha = 1; T(String(c), 352 + Math.max(4, c * .72) + 8, y + 14, { a: 'left', mono: 1, s: 13, al }); T(m, 690, y + 14, { a: 'left', s: 13, c: MUTE, al }); });
+    T('384 + 384 + 16 + 16 + 6 + 6 + 6 + 4 = 822', 700, 385, { mono: 1, s: 13, c: BLUE, al: seg(p, .9, 1) });
+  } },
+
+{ chip: 'Heads', ttl: '2. Six heads: who has their own numbers, who shares', shape: 'x, z : 384 = 6 heads × 64     Δ, A, λ : 1 per head     K, Q, θ : shared     state S : 64 × 16 per head',
+  txt: ['The 384 numbers of x are cut into <b>6 heads of 64 channels</b>. z is cut the same way.',
+        'Each head has its <b>own</b> Δ, A and λ, so one head can forget quickly while another remembers for a long time.',
+        'K, Q (16 numbers each) and the rotation angles θ are <b>shared</b> by all 6 heads (one group). Sharing saves parameters.',
+        'Each head keeps its <b>own state S of size 64 × 16</b>. So each block holds 6 separate memories, and the model has 12 blocks (6 layers × forward and backward).'],
+  draw(p) {
+    const hx = h => 190 + h * 125;
+    for (let h = 0; h < 6; h++) T(`head ${h + 1}`, hx(h) + 55, 30, { s: 13, b: 1, al: seg(p, 0, .1) });
+    const rows = [['x', 'content, 64 each', 60, BLUE], ['z', 'gate, 64 each', 115, BLUE], ['Δ  A  λ', 'one number each', 170, ORANGE], ['state S', '64 × 16 each', 330, GREEN]];
+    rows.forEach(([n, m, y, col], r) => { const al = seg(p, .08 + r * .14, .22 + r * .14); T(n, 168, y + 20, { a: 'right', b: 1, s: 15, c: col, al }); T(m, 168, y + 38, { a: 'right', s: 11, c: MUTE, al });
+      for (let h = 0; h < 6; h++) { if (n === 'Δ  A  λ') { ['Δ', 'A', 'λ'].forEach((s, k) => label(s, hx(h) + k * 38, y, 34, 36, { f: OR, st: ORANGE, al, s: 14 })); } else if (n === 'state S') { C.globalAlpha = al; for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) { C.fillStyle = GREEN; C.globalAlpha = al * (.15 + .7 * rnd(h * 64 + i * 8 + j)); C.fillRect(hx(h) + 4 + j * 12, 330 + i * 7, 11, 6); } C.globalAlpha = 1; box(hx(h) + 4, 330, 96, 56, { al }); } else label(n + (h + 1), hx(h), y, 110, 40, { f: BL, al, s: 13 }); } });
+    const s1 = seg(p, .62, .78), s2 = seg(p, .78, .92);
+    label('K, Q:  16 numbers each, shared by all 6 heads', 190, 235, 735, 34, { f: GN, st: GREEN, lw: 2, al: s1, s: 14 });
+    label('θ:  4 rotation rates, shared by all 6 heads', 190, 280, 735, 34, { f: '#f1ebfa', st: '#805ad5', lw: 2, al: s2, s: 14 });
+    T('(state drawn as 8 × 8 for space)', 560, 405, { s: 11, c: MUTE, al: seg(p, .9, 1) });
+  } },
+
+{ chip: 'Key and query', ttl: '3. K and Q: normalise, then add a learned bias', shape: 'B, C : 16  →  RMSNorm  →  + bias  →  K, Q : 16',
+  txt: ['The raw B and C can have any scale. <code>RMSNorm</code> divides each vector by its root-mean-square, so every frame\'s K and Q have the same overall size.',
+        'A learned bias (one vector per head, starting at 1) is added. The paper found training is not sensitive to its start value as long as it is positive.',
+        '<b>K (key)</b> is what gets written into the memory. <b>Q (query)</b> is what is used to read from it.',
+        'Next, K and Q are rotated (step 5). Values drawn here are illustrative.'],
+  draw(p) {
+    const cols = [['B  →  K  (what to write)', 60, BLUE, 0], ['C  →  Q  (what to read)', 540, GREEN, 40]];
+    cols.forEach(([ttl, x0, col, off]) => {
+      T(ttl, x0 + 150, 16, { s: 15, b: 1, c: col });
+      const v = raw16(off), n = normed(v), k = n.map(a => a + 1);
+      const rows = [['raw', v, 110, seg(p, 0, .25)], ['RMSNorm', n, 230, seg(p, .3, .55)], ['+ bias  =  ' + (off ? 'Q' : 'K'), k, 350, seg(p, .6, .85)]];
+      rows.forEach(([nm, vals, y, al], r) => { T(nm, x0 + 150, y - 66, { s: 13, c: MUTE, al }); bars(x0, y, vals, col, al, r ? 16 : 11); if (r) arrow(x0 + 150, y - 62 - 10 + 8, x0 + 150, y - 56 + 6, { al, c: MUTE }); });
+      T('16 numbers', x0 + 150, 395, { s: 12, c: MUTE, al: seg(p, .85, 1) });
+    });
+  } },
+
+{ chip: 'Step, decay, blend', ttl: '4. Three per-frame controls: Δ, α and λ', shape: 'Δ = min(softplus(δ + b), 10)     α = exp(A·Δ) ∈ (0, 1)     λ = sigmoid(τ)',
+  txt: ['These are computed from each frame, for each head. Drawn here for one head over a clip (illustrative shapes).',
+        '<b>Δ (step size)</b>: how much time passes at this frame. A larger Δ means the frame writes more strongly into the memory.',
+        '<b>α = exp(A·Δ)</b>: the fraction of the old memory that is kept. Close to 1 remembers, close to 0 clears. It drops at word boundaries and stays high inside a word.',
+        '<b>λ</b>: a Mamba-3 addition. It blends the current frame (weight λ) with the previous frame (weight 1 − λ). With λ = 1 this is the Mamba-2 update.',
+        'A is bounded (clipped between 1e-4 and 50) so that long clips cannot overflow.'],
+  draw(p) {
+    const x0 = 150, w = 790, rows = [['Δ  step size', 60, u => .12 + .6 * env(u) * (.6 + .4 * Math.sin(u * 40) ** 2), BLUE, 0, 1], ['α  fraction kept', 175, u => .97 - .55 * Math.exp(-(((u - .05) / .02) ** 2)) - .5 * Math.exp(-(((u - .465) / .035) ** 2)) - .5 * Math.exp(-(((u - .52) / .02) ** 2)) - .1 * (1 - env(u)), ORANGE, 0, 1], ['λ  blend', 290, u => .62 + .3 * Math.sin(u * 23) * (.4 + env(u)), GREEN, 0, 1]];
+    rows.forEach(([nm, y, f, col], r) => {
+      const al = seg(p, r * .25, r * .25 + .15), h = 80;
+      T(nm, 24, y + h / 2, { a: 'left', b: 1, s: 14, c: col, al });
+      for (let i = 0; i < 150; i++) { const u = i / 150; C.globalAlpha = .09 * al; C.fillStyle = INK; C.fillRect(x0 + u * w, y, w / 150 + .5, h * env(u)); C.globalAlpha = 1; }
+      line(x0, y + h, x0 + w, y + h, MUTE, al); line(x0, y, x0, y + h, MUTE, al); T('1', x0 - 8, y + 4, { a: 'right', s: 11, c: MUTE, al }); T('0', x0 - 8, y + h, { a: 'right', s: 11, c: MUTE, al });
+      const q = seg(p, r * .25 + .05, r * .25 + .3); C.globalAlpha = al; C.strokeStyle = col; C.lineWidth = 2.2; C.beginPath(); for (let i = 0; i <= 150 * q; i++) { const u = i / 150, v = clamp(f(u)); i ? C.lineTo(x0 + u * w, y + h - v * h) : C.moveTo(x0, y + h - v * h); } C.stroke(); C.globalAlpha = 1;
+    });
+    T('time  →  (gray shading = the speech)', 545, 392, { s: 12, c: MUTE, al: seg(p, .8, 1) });
+    T('forgets at word boundaries', 150 + .05 * w + 10, 232, { a: 'left', s: 12, c: ORANGE, al: seg(p, .55, .7) });
+    T('clears memory in the pause', 150 + .43 * w, 232, { a: 'left', s: 12, c: ORANGE, al: seg(p, .55, .7) });
+  } },
+
+{ chip: 'Rotation', ttl: '5. Rotating K and Q: memory that oscillates', shape: 'Φ_t = Σ π·tanh(θ_s)·Δ_s   →   channel pairs (1,2) … (7,8) rotated by Φ_t;  channels 9–16 not rotated',
+  txt: ['Mamba-3 gives half of the state "complex" dynamics. The first 8 of the 16 channels of K and Q are treated as 4 pairs, each a point on a plane.',
+        'At every frame each pair is <b>rotated</b> by an angle. The angle accumulates over time: <code>Φ_t = Σ π·tanh(θ_s)·Δ_s</code>. The 4 pairs rotate at different speeds, set by the 4 θ values computed from the input.',
+        'Reading memory uses q_t · k_s, and after the rotation this depends on the <i>difference</i> Φ_t − Φ_s. So the memory can respond to how long ago something happened, not only how strongly it was written.',
+        'The other 8 channels are not rotated and behave as plain decaying (real) memory. So the state mixes both kinds.',
+        'The rotation is done identically on K and Q; the angles are shared by all 6 heads.'],
+  draw(p) {
+    const speeds = [1.1, 2.4, 4.3, 7.1];
+    for (let i = 0; i < 4; i++) {
+      const cx = 140 + i * 170, cy = 165, a = seg(p, i * .08, i * .08 + .15), ang = p * 6.2 * speeds[i] * .5;
+      C.globalAlpha = a; C.strokeStyle = LINE; C.lineWidth = 1.5; C.beginPath(); C.arc(cx, cy, 58, 0, 7); C.stroke(); C.globalAlpha = 1;
+      line(cx - 62, cy, cx + 62, cy, LINE, a); line(cx, cy - 62, cx, cy + 62, LINE, a);
+      for (let k = 0; k < 24; k++) { const g = ang - k * .08; C.globalAlpha = a * (1 - k / 24) * .5; C.fillStyle = BLUE; C.beginPath(); C.arc(cx + 58 * Math.cos(g), cy - 58 * Math.sin(g), 3.5, 0, 7); C.fill(); C.globalAlpha = 1; }
+      arrow(cx, cy, cx + 54 * Math.cos(ang), cy - 54 * Math.sin(ang), { c: BLUE, lw: 2.5, al: a });
+      T(`pair ${i + 1}:  channels ${2 * i + 1}, ${2 * i + 2}`, cx, cy + 85, { s: 12, al: a }); T(`angle ${(((ang % 6.283) + 6.283) % 6.283 * 57.3).toFixed(0)}°`, cx, cy + 104, { mono: 1, s: 12, c: BLUE, al: a }); T(`turns at speed θ${i + 1}`, cx, 70, { s: 12, c: MUTE, al: a });
+    }
+    const r = seg(p, .4, .6); T('channels 9 – 16', 860, 105, { s: 13, b: 1, al: r }); for (let i = 0; i < 8; i++) label('', 800 + (i % 4) * 22, 125 + Math.floor(i / 4) * 24, 20, 20, { f: '#eee', al: r }); T('not rotated', 860, 188, { s: 12, c: MUTE, al: r }); T('plain decaying memory', 860, 206, { s: 12, c: MUTE, al: r });
+    T('Φ_t  =  Σ_{s ≤ t}  π · tanh(θ_s) · Δ_s', 480, 330, { mono: 1, s: 15, c: BLUE, al: seg(p, .6, .8) });
+    T('q_t · k_s  now depends on  Φ_t − Φ_s :  how long ago, not only how much', 480, 365, { s: 14, al: seg(p, .75, .95) });
+    T('time  →', 480, 405, { s: 12, c: MUTE });
+  } },
+
+{ chip: 'State update', ttl: '6. The memory update, frame by frame', shape: 'S_t  =  α_t·S_{t−1}  +  (1 − λ_t)·Δ_t·α_t · x_{t−1}K_{t−1}ᵀ  +  λ_t·Δ_t · x_t K_tᵀ',
+  txt: ['The state S is a table: rows are the 64 channels of x, columns are the 16 channels of K. Shown here as 16 × 16 for space; blue and orange are positive and negative values.',
+        'At every frame three things happen: (1) the old S fades by α; (2) the <b>previous</b> frame is written in with weight (1 − λ)Δα; (3) the <b>current</b> frame is written in with weight λΔ.',
+        '"Written in" means the <b>outer product</b> of x (a column of 64 numbers) and K (a row of 16): every channel of x is stored against every channel of K.',
+        'Watch S fade where α is low (the pause) and fill again in the second command. It always has the same size, however long the clip is.',
+        'Values here are made up to show the mechanics, not taken from the trained model.'],
+  draw(p) {
+    const f = Math.min(29, Math.floor(p * 30)), gx = 70, gy = 78, cs = 15, M = 16;
+    const xv = t => [...Array(M)].map((_, i) => Math.sin(t * 1.3 + i * .9) * (env((t + .5) / N) > .1 ? 1 : .15));
+    const kv = t => [...Array(M)].map((_, j) => Math.cos(t * .7 + j * 1.7));
+    const alpha = t => env((t + .5) / N) > .1 ? .93 : .55, lam = .7, D = .5;
+    let S = Array.from({ length: M }, () => new Array(M).fill(0));
+    for (let t = 0; t <= f; t++) { const a = alpha(t), xp = t ? xv(t - 1) : new Array(M).fill(0), kp = t ? kv(t - 1) : new Array(M).fill(0), x = xv(t), k = kv(t); for (let i = 0; i < M; i++) for (let j = 0; j < M; j++) S[i][j] = a * S[i][j] + (1 - lam) * D * a * xp[i] * kp[j] + lam * D * x[i] * k[j]; }
+    const x = xv(f), k = kv(f);
+    T('K_t (16)', gx + M * cs / 2, 38, { s: 12, c: GREEN }); k.forEach((v, j) => { C.fillStyle = v >= 0 ? GREEN : ORANGE; C.globalAlpha = Math.abs(v) * .9 + .1; C.fillRect(gx + j * cs, 46, cs - 1, 14); C.globalAlpha = 1; });
+    T('x_t', 40, 62, { s: 12, c: BLUE, a: 'center' }); T('(64)', 40, 76, { s: 11, c: MUTE }); x.forEach((v, i) => { C.fillStyle = v >= 0 ? BLUE : ORANGE; C.globalAlpha = Math.abs(v) * .9 + .1; C.fillRect(50, gy + i * cs, 14, cs - 1); C.globalAlpha = 1; });
+    for (let i = 0; i < M; i++) for (let j = 0; j < M; j++) { const v = Math.tanh(S[i][j] * 3); C.fillStyle = v >= 0 ? BLUE : ORANGE; C.globalAlpha = Math.abs(v) * .95; C.fillRect(gx + j * cs, gy + i * cs, cs - 1, cs - 1); C.globalAlpha = 1; } box(gx, gy, M * cs, M * cs);
+    T('state S  (64 × 16, drawn 16 × 16)', gx + M * cs / 2, gy + M * cs + 18, { s: 12, c: MUTE });
+    const px = 360; T(`frame t = ${f + 1} of 30 drawn`, px, 52, { a: 'left', b: 1, s: 15 });
+    const a = alpha(f);
+    [[`α = ${a.toFixed(2)}`, a > .8 ? 'keep most of the old memory' : 'forget: this is a pause', '#999'], [`(1 − λ)·Δ·α = ${((1 - lam) * D * a).toFixed(2)}`, 'write the previous frame', ORANGE], [`λ·Δ = ${(lam * D).toFixed(2)}`, 'write the current frame', BLUE]].forEach(([n, m, c], i) => { const y = 100 + i * 58; C.fillStyle = c; C.fillRect(px, y - 14, 10, 28); T(n, px + 22, y - 6, { a: 'left', mono: 1, s: 14 }); T(m, px + 22, y + 12, { a: 'left', s: 13, c: MUTE }); });
+    T('S_t = (kept old) + (previous frame) + (current frame)', px, 282, { a: 'left', mono: 1, s: 13, c: BLUE });
+    T('the size of S never changes', px, 308, { a: 'left', s: 13 });
+    cells(X0, 345, N, CW, 26, cellEnv); box(X0 + f * CW - 1, 343, CW, 30, { st: ORANGE, lw: 2.5 }); T('frames of the clip (30 drawn)', 500, 395, { s: 12, c: MUTE });
+  } },
+
+{ chip: 'Read and gate', ttl: '7. Reading the memory and the output gate', shape: 'y_t = S_t·q_t + D·x_t     →     y_t ⊙ SiLU(z_t)     →     6 heads joined (384)     →     out_proj  →  192',
+  txt: ['<b>Read</b>: the query q_t picks information out of the state: <code>S_t · q_t</code>. A matrix of 64 × 16 times a vector of 16 gives 64 numbers.',
+        '<b>Skip term</b>: <code>D·x_t</code> adds the current frame directly (D is a learned number per head), so the frame is never lost entirely.',
+        '<b>Gate</b>: the result is multiplied by SiLU(z_t). SiLU(a) = a · sigmoid(a) is a smooth gate: close to 0 for negative z, passes positive values. It plays the role of the output gate in a GRU.',
+        'The 6 heads\' outputs (6 × 64) are joined into 384 numbers and a linear layer <code>out_proj</code> (384 × 192 = 73,728 weights) brings them back to 192.'],
+  draw(p) {
+    const s = i => seg(p, i * .13, i * .13 + .18);
+    C.globalAlpha = s(0); for (let i = 0; i < 16; i++) for (let j = 0; j < 16; j++) { C.fillStyle = (i + j) % 3 ? BLUE : ORANGE; C.globalAlpha = s(0) * (.15 + .7 * rnd(i * 16 + j)); C.fillRect(40 + j * 7, 80 + i * 7, 6, 6); } C.globalAlpha = 1; box(40, 80, 112, 112, { al: s(0) }); T('S_t  (64 × 16)', 96, 205, { s: 12, al: s(0) });
+    T('×', 166, 136, { s: 22, al: s(1) }); label('q_t\n16', 184, 100, 34, 72, { f: GN, al: s(1), s: 12 }); arrow(220, 136, 262, 136, { al: s(1) });
+    label('S·q\n64', 262, 106, 60, 60, { f: BL, al: s(1), s: 13 }); T('+', 340, 136, { s: 22, al: s(2) }); label('D·x_t\n64', 358, 106, 60, 60, { f: BL, al: s(2), s: 13 }); arrow(420, 136, 462, 136, { al: s(2) });
+    T('×', 480, 136, { s: 22, al: s(3) }); label('SiLU(z_t)\n64', 498, 106, 78, 60, { f: OR, st: ORANGE, lw: 2, al: s(3), s: 13 }); arrow(578, 136, 620, 136, { al: s(3) });
+    label('y_t\none head: 64', 620, 106, 90, 60, { f: BL, al: s(3), s: 13 });
+    T('this is one head; all 6 heads do the same, in parallel', 400, 60, { s: 13, c: MUTE, al: s(1) });
+    for (let h = 0; h < 6; h++) label(`${h + 1}`, 740 + h * 30, 112, 26, 48, { f: BL, al: s(4), s: 12 }); T('6 heads joined: 384', 830, 100, { s: 12, al: s(4) });
+    arrow(830, 164, 830, 214, { al: s(5) }); label('out_proj   Linear 384 → 192   (73,728 weights)', 640, 214, 300, 40, { f: '#fff', st: ORANGE, lw: 2, al: s(5), s: 13 });
+    arrow(790, 256, 790, 296, { al: s(5) }); label('block output: 192 numbers per frame', 640, 296, 300, 36, { f: GN, st: GREEN, lw: 2, al: s(5), s: 13 });
+    const gx = 60, gy = 330, gw = 330, gh = 80; T('SiLU gate:  a · sigmoid(a)', gx + gw / 2, 255, { s: 13, b: 1, al: s(3) }); line(gx, gy, gx + gw, gy, MUTE, s(3)); line(gx + gw * .5, 270, gx + gw * .5, gy + 22, MUTE, s(3));
+    C.globalAlpha = s(3); C.strokeStyle = ORANGE; C.lineWidth = 2.2; C.beginPath(); for (let i = 0; i <= 100; i++) { const a = -5 + i * .1, v = a / (1 + Math.exp(-a)); const X = gx + (a + 5) / 10 * gw, Y = gy - v * 12; i ? C.lineTo(X, Y) : C.moveTo(X, Y); } C.stroke(); C.globalAlpha = 1;
+    T('z negative → output near 0 (blocked)', gx + 90, gy + 34, { s: 11, c: MUTE, al: s(3) }); T('z positive → passes through', gx + 250, gy - 62, { s: 11, c: MUTE, al: s(3) });
+  } },
+
+{ chip: 'Bidirectional layer', ttl: '8. One layer = two blocks (forward and backward) + merge', shape: 'U → RMSNorm → [Mamba-3 →]  and  [reverse → Mamba-3 → reverse]  → concatenate (384) → Linear → 192 → + U',
+  txt: ['The block you have just seen reads the frames in order, so on its own it only sees the left context. A layer uses <b>two separate blocks</b> (231,788 parameters each).',
+        'The forward block reads the frames as they are. The backward block reads them <b>reversed</b>, and its output is turned back to the original order. Only the real frames are reversed, so padding never enters the backward scan.',
+        'The two outputs are joined (384), a linear layer <code>W_m</code> (73,728 weights) brings them back to 192, dropout 0.1 is applied in training, and the result is <b>added</b> to the layer\'s input (residual).',
+        'Parameters: 2 × 231,788 + 73,728 + 192 (norm) = 537,496 per layer. Six layers plus a final norm of 192 = <b>3,225,168</b>, the figure in the report.',
+        'After the 6th layer, E (150 × 192) goes to the step queries.'],
+  draw(p) {
+    const s = i => seg(p, i * .1, i * .1 + .15), y = 175;
+    label('U\n192', 20, y - 30, 56, 60, { f: BL, al: s(0), s: 13 }); arrow(78, y, 108, y, { al: s(1) }); label('RMS\nNorm', 104, y - 24, 62, 48, { f: '#fff', al: s(1), s: 12 });
+    line(162, y, 184, y, INK, s(2)); line(184, 95, 184, 230, INK, s(2)); arrow(184, 95, 222, 95, { al: s(2) }); arrow(184, 230, 222, 230, { al: s(3) });
+    label('Mamba-3 block\n(forward)', 222, 62, 190, 66, { f: BL, st: BLUE, lw: 2, al: s(2), s: 13 }); T('reads left → right', 317, 142, { s: 12, c: BLUE, al: s(2) });
+    label('reverse frames', 222, 214, 90, 32, { f: '#fff', al: s(3), s: 12 }); arrow(312, 230, 326, 230, { al: s(3) }); label('Mamba-3\nbackward', 326, 205, 96, 52, { f: OR, st: ORANGE, lw: 2, al: s(3), s: 12 }); arrow(422, 230, 436, 230, { al: s(3) }); label('reverse back', 436, 214, 84, 32, { f: '#fff', al: s(3), s: 12 }); T('reads right → left', 380, 272, { s: 12, c: ORANGE, al: s(3) });
+    line(412, 95, 560, 95, INK, s(4)); line(520, 230, 560, 230, INK, s(4)); line(560, 95, 560, 230, INK, s(4)); arrow(560, y, 590, y, { al: s(4) });
+    label('concat\n384', 590, y - 28, 64, 56, { f: '#fff', al: s(4), s: 12 }); arrow(654, y, 684, y, { al: s(5) }); label('Linear\n384→192', 684, y - 28, 74, 56, { f: '#fff', st: ORANGE, lw: 2, al: s(5), s: 12 });
+    arrow(758, y, 800, y, { al: s(6) }); T('dropout', 779, y - 38, { s: 11, c: MUTE, al: s(6) }); C.globalAlpha = s(6); C.strokeStyle = INK; C.beginPath(); C.arc(820, y, 15, 0, 7); C.stroke(); C.globalAlpha = 1; T('+', 820, y, { s: 20, al: s(6) });
+    C.setLineDash([5, 4]); line(48, y - 38, 48, 28, INK, s(6)); line(48, 28, 820, 28, INK, s(6)); arrow(820, 28, 820, y - 16, { al: s(6) }); C.setLineDash([]); T('residual: add the input back', 430, 16, { s: 12, c: MUTE, al: s(6) });
+    arrow(836, y, 880, y, { al: s(7) }); label('U\n192', 880, y - 30, 56, 60, { f: GN, st: GREEN, lw: 2, al: s(7), s: 13 }); T('next layer', 908, y + 44, { s: 12, c: MUTE, al: s(7) });
+    const a = seg(p, .78, 1); box(120, 318, 760, 86, { st: LINE, al: a });
+    T('one Mamba-3 block:  157,824 + 73,728 + 300  =  231,788', 500, 338, { mono: 1, s: 13, al: a }); T('one layer:  2 × 231,788 + 73,728 + 192  =  537,496', 500, 362, { mono: 1, s: 13, al: a }); T('6 layers + final norm 192  =  3,225,168 parameters', 500, 386, { mono: 1, s: 13, b: 1, c: BLUE, al: a });
+  } },
+];
+
+
+return STAGES; })();
+const CH_SAR = (() => {
+// ---------- stages (SAR system). Map: a 500 m square, two drones.
+const MX = 50, MY = 30, MS = 360, PXM = MS / 500;
+const SW = [47.4, 64.0], STRIP = [212.7, 287.3], COL = [BLUE, ORANGE], ALT = [20, 27];
+const VICT = [[70, 400], [150, 120], [185, 290], [270, 200], [340, 430], [410, 90], [455, 320]].map(([x, y]) => [MX + x * PXM, MY + y * PXM]);
+function mapBox(al = 1) { box(MX, MY, MS, MS, { f: '#f3f6ee', al }); T('500 m', MX + MS / 2, MY + MS + 14, { s: 12, c: MUTE, al }); }
+function lanesX(i) { const x0 = MX + (i ? STRIP[0] * PXM : 0), w = STRIP[i] * PXM; return [...Array(6)].map((_, l) => x0 + (l + .5) * w / 6); }
+function route(i) { let xs = lanesX(i); if (i) xs = xs.reverse(); const a = MY + MS - 8, b = MY + 8, pts = []; xs.forEach((x, l) => l % 2 ? pts.push([x, b], [x, a]) : pts.push([x, a], [x, b])); return pts; }
+function along(pts, q) {
+  let tot = 0; const L = []; for (let i = 1; i < pts.length; i++) { const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); L.push(d); tot += d; }
+  let s = q * tot; for (let i = 0; i < L.length; i++) { if (s <= L[i]) { const f = s / L[i]; return [pts[i][0] + f * (pts[i + 1][0] - pts[i][0]), pts[i][1] + f * (pts[i + 1][1] - pts[i][1]), i]; } s -= L[i]; }
+  return [...pts[pts.length - 1], L.length - 1];
+}
+function partial(pts, q, c, lw, al) {
+  const [x, y, k] = along(pts, q); C.globalAlpha = al; C.strokeStyle = c; C.lineWidth = lw; C.lineCap = 'butt'; C.beginPath(); C.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i <= k; i++) C.lineTo(pts[i][0], pts[i][1]); C.lineTo(x, y); C.stroke(); C.globalAlpha = 1; return [x, y];
+}
+function drone(x, y, c, r = 6) { C.fillStyle = c; for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) { C.beginPath(); C.arc(x + dx * r, y + dy * r, r * .55, 0, 7); C.fill(); } C.fillStyle = '#fff'; C.strokeStyle = c; C.lineWidth = 2; C.beginPath(); C.arc(x, y, r * .7, 0, 7); C.fill(); C.stroke(); }
+const ROUTES = [route(0), route(1)];
+// first moment (0..1) at which each victim enters the camera footprint of its strip's drone
+const SEEN = VICT.map(([vx, vy]) => { const i = vx < MX + STRIP[0] * PXM ? 0 : 1; for (let k = 0; k <= 800; k++) { const [x, y] = along(ROUTES[i], k / 800); if (Math.abs(x - vx) < SW[i] / 2 * PXM && Math.abs(y - vy) < SW[i] * .375 * PXM) return [i, k / 800]; } return [i, 2]; });
+function check(s, x, y, w, al, ok = true) { label((ok ? '✓  ' : '✗  ') + s, x, y, w, 34, { f: ok ? '#e9f5ee' : '#fdecea', st: ok ? GREEN : '#c53030', al, s: 13 }); }
+
+const STAGES = [
+{ chip: 'Voice command', ttl: '1. The operator speaks; Edgent turns it into a frame', shape: 'audio  →  SEARCH( shape = SQUARE, size = 500 M )  +  confidence',
+  txt: ['The operator at the ground station (GCS) says the mission. Edgent, the speech model, turns the audio straight into a command frame in about 0.35 s on a Raspberry Pi 4.',
+        'No text is produced and no language model is involved: the frame is a pick from fixed lists (10 actions, typed roles), so it cannot be an invalid command.',
+        'The other animation (edgent_architecture_animation.html) shows what happens inside Edgent.',
+        'The strip at the bottom is the whole path this page walks through.'],
+  draw(p) {
+    wave(40, 130, 260, 60, ease(seg(p, 0, .35)));
+    T('"search a five hundred metre square"', 170, 215, { s: 14, al: seg(p, .1, .35) });
+    arrow(310, 130, 380, 130, { al: seg(p, .35, .45) });
+    label('Edgent (speech model)', 380, 100, 200, 60, { f: '#e6f0fa', st: BLUE, lw: 2, al: seg(p, .35, .5), b: 1 });
+    T('0.35 s on a Pi 4', 480, 175, { s: 12, c: MUTE, al: seg(p, .4, .5) });
+    arrow(580, 130, 640, 130, { al: seg(p, .5, .6) });
+    box(640, 85, 320, 90, { f: '#f7f8fa', al: seg(p, .5, .65) });
+    T('SEARCH', 656, 108, { a: 'left', mono: 1, b: 1, s: 15, al: seg(p, .55, .65) });
+    T('shape = SQUARE', 672, 130, { a: 'left', mono: 1, s: 13, al: seg(p, .6, .7) });
+    T('size  = 500 M', 672, 150, { a: 'left', mono: 1, s: 13, al: seg(p, .65, .75) });
+    T('confidence 0.93', 944, 108, { a: 'right', mono: 1, s: 12, c: GREEN, al: seg(p, .7, .8) });
+    const st = ['Voice', 'Policy', 'Plan', 'Energy', 'Take-off', 'Sweep', 'Detect', 'Locate', 'Confirm', 'Safety', 'Report'];
+    st.forEach((s, i) => { const al = seg(p, .75 + i * .02, .8 + i * .02), x = 28 + i * 87; label(s, x, 300, 74, 34, { f: i ? '#fff' : '#1a1a1a', c: i ? INK : '#fff', al, s: 12 }); if (i < 10) arrow(x + 74, 317, x + 87, 317, { al }); });
+    T('ground station', 28 + 87 * 2, 355, { s: 12, c: MUTE, al: seg(p, .9, 1) }); T('on each drone', 28 + 87 * 7.4, 355, { s: 12, c: MUTE, al: seg(p, .9, 1) });
+    line(28, 343, 28 + 87 * 4 - 13, 343, MUTE, seg(p, .9, 1)); line(28 + 87 * 4, 343, 28 + 87 * 10 + 74, 343, BLUE, seg(p, .9, 1));
+  } },
+
+{ chip: 'Voice policy', ttl: '2. Voice policy: four checks before anything flies', shape: 'frame + confidence  →  gate · ranges · feasibility · read-back  →  MISSION',
+  txt: ['Plain rules in code (15 unit tests) sit between Edgent and the drones.',
+        '<b>Gate</b>: below confidence 0.7 the operator hears "please repeat" and nothing runs. <b>Ranges</b>: altitude 1–120 m, distance 0.5–1,000 m, area 10–3,000 m.',
+        '<b>Read-back</b>: a search is spoken back and starts only after a separate "confirm" within 20 s. "Cancel" drops it.',
+        'STOP, HOVER, GOTO HOME and LAND act at once, without confirmation, because they make things safer. MOVE, CHANGE_ALT, ROTATE and TAKEOFF are refused while an autonomous mission is flying.',
+        'So a wrong frame has to pass the gate, the range check and the operator\'s own confirmation before a mission starts.'],
+  draw(p) {
+    label('SEARCH( SQUARE, 500 M )   conf 0.93', 40, 30, 330, 40, { f: '#f7f8fa', s: 13 });
+    const rows = [['Gate:  0.93 ≥ 0.7', 0], ['Range:  500 m is within 10 – 3,000 m', 1], ['Feasible:  batteries can finish it  (step 4)', 2]];
+    rows.forEach(([s, i]) => { const al = seg(p, .08 + i * .14, .2 + i * .14); arrow(205, 70 + i * 62, 205, 92 + i * 62, { al }); check(s, 40, 92 + i * 62, 330, al); });
+    const r = seg(p, .5, .65), c = seg(p, .68, .8), m = seg(p, .82, .95);
+    arrow(205, 250, 205, 276, { al: r }); label('GCS:  "Search a 500 metre square with 2 drones. Confirm?"', 40, 276, 420, 40, { f: '#fff', al: r, s: 13 });
+    arrow(205, 316, 205, 340, { al: c }); label('Operator:  "confirm"   (within 20 s)', 40, 340, 330, 36, { f: '#e6f0fa', st: BLUE, lw: 2, al: c, s: 13 });
+    arrow(370, 358, 430, 358, { al: m }); label('MISSION sent', 430, 338, 150, 40, { f: '#1a1a1a', c: '#fff', al: m, b: 1 });
+    box(490, 30, 480, 210, { st: LINE });
+    T('Other outcomes', 506, 54, { a: 'left', b: 1, s: 14 });
+    [['confidence < 0.7', '"please repeat", nothing runs'], ['value out of range', 'refused'], ['area too large', 'refused; largest feasible size stated'], ['"cancel" or 20 s pass', 'dropped'], ['STOP, HOVER, LAND, GOTO HOME', 'act at once'], ['MOVE etc. during a mission', 'refused (mission lock)']].forEach(([a, b], i) => { const al = seg(p, .3 + i * .08, .4 + i * .08); T(a, 506, 84 + i * 26, { a: 'left', s: 12, al }); T('→ ' + b, 730, 84 + i * 26, { a: 'left', s: 12, c: MUTE, al }); });
+  } },
+
+{ chip: 'Plan lanes', ttl: '3. Mission planning: strips and lanes from the camera footprint', shape: 'area 500 × 500 m, 2 drones  →  one strip per drone, 6 lanes each',
+  txt: ['The camera points straight down. At height h it sees a strip of width <code>w(h) = 2h·tan(HFOV/2)</code>: 47.4 m at 20 m, 64.0 m at 27 m.',
+        'The area is split into one strip per drone, with width in proportion to its swath: 213 m for drone 1 and 287 m for drone 2.',
+        'Lanes run north-south, spaced at 0.8 × swath, so neighbouring passes overlap by 20% and nothing is missed between them.',
+        'Number of lanes = strip width / spacing, rounded up: 6 for each drone here. Each drone starts at the corner nearest its home.',
+        'Planning takes 0.23 ms on the Pi.'],
+  draw(p) {
+    mapBox(); const a = seg(p, 0, .25);
+    for (let i = 0; i < 2; i++) { const x0 = MX + (i ? STRIP[0] * PXM : 0), w = STRIP[i] * PXM; C.globalAlpha = .12 * a; C.fillStyle = COL[i]; C.fillRect(x0, MY, w, MS); C.globalAlpha = 1; T(`drone ${i + 1} strip: ${Math.round(STRIP[i])} m`, x0 + w / 2, MY - 12, { s: 12, c: COL[i], al: a }); }
+    for (let i = 0; i < 2; i++) { partial(ROUTES[i], ease(seg(p, .25, .8)), COL[i], 2, 1); const [x, y] = ROUTES[i][0]; drone(x, y + 14, COL[i]); }
+    // swath diagram
+    const sx = 700, gy = 300, a2 = seg(p, .1, .4);
+    line(480, gy, 960, gy, INK, a2);
+    [[20, BLUE, 620], [27, ORANGE, 840]].forEach(([h, c, x], i) => { const hh = h * 7, half = SW[i] * 1.9 / 2; C.globalAlpha = a2 * .15; C.fillStyle = c; C.beginPath(); C.moveTo(x, gy - hh); C.lineTo(x - half, gy); C.lineTo(x + half, gy); C.fill(); C.globalAlpha = 1; line(x, gy - hh, x - half, gy, c, a2); line(x, gy - hh, x + half, gy, c, a2); C.globalAlpha = a2; drone(x, gy - hh, c); C.globalAlpha = 1; T(`${h} m`, x + 16, gy - hh / 2, { s: 12, a: 'left', c, al: a2 }); T(`swath ${SW[i].toFixed(1)} m`, x, gy + 16, { s: 12, c, al: a2 }); T(`lane spacing ${(SW[i] * .8).toFixed(1)} m`, x, gy + 34, { s: 12, c: MUTE, al: a2 }); });
+    T('side view', 720, 60, { s: 12, c: MUTE, al: a2 });
+    T('w(h) = 2h · tan(HFOV / 2)', 720, 380, { mono: 1, s: 13, c: BLUE, al: seg(p, .4, .6) });
+    T('lanes = ⌈ strip / (0.8 · swath) ⌉ = 6', 720, 404, { mono: 1, s: 13, c: BLUE, al: seg(p, .6, .8) });
+  } },
+
+{ chip: 'Energy check', ttl: '4. Energy check: can the batteries finish this mission?', shape: 'E_plan + 1.3·E_home + 0.1·E_cap  ≤  E_cap = 74 Wh',
+  txt: ['Before any lane is sent, each drone\'s plan is costed with a power model: <code>P = 180 + v² + 25·max(climb, 0)</code> watts (1.5 kg quad, 74 Wh battery).',
+        'E_plan covers take-off, transit, all lanes at the measured 5.9 m/s and a 120 s budget for confirmations.',
+        'On top of that the drone must still be able to fly home from its <i>last</i> waypoint with a 30% margin, and keep 10% of the battery in reserve.',
+        'If any drone fails, the mission is refused and the GCS states the largest area that works. It finds it by bisection (14 steps): a 570 m square for two drones, 750 m for three.',
+        'The bar values here are approximate, worked out from the report\'s formulas for this example.'],
+  draw(p) {
+    const bar = (y, ttl, segs, ok, al, g) => {
+      T(ttl, 60, y - 16, { a: 'left', b: 1, s: 14, al }); let x = 60; const sc = 9;
+      segs.forEach(([n, v, c]) => { const w = v * sc * g; C.globalAlpha = al; C.fillStyle = c; C.fillRect(x, y, w, 44); C.globalAlpha = 1; box(x, y, w, 44, { al }); if (g > .9) T(`${n} ${v}`, x + w / 2, y + 22, { s: 11, c: c === '#ddd' ? INK : '#fff', al }); x += w; });
+      C.setLineDash([6, 4]); line(60 + 74 * sc, y - 10, 60 + 74 * sc, y + 54, INK, al, 2); C.setLineDash([]); T('battery 74 Wh', 60 + 74 * sc, y + 68, { s: 12, al });
+      const tot = segs.reduce((s, x) => s + x[1], 0).toFixed(1); T(`${tot} Wh  ${ok ? '≤ 74  ✓ feasible' : '> 74  ✗ refused'}`, 60, y + 68, { a: 'left', s: 14, b: 1, c: ok ? GREEN : '#c53030', al: al * seg(g, .9, 1) });
+    };
+    bar(70, '500 m square (drone 1)', [['lanes + take-off', 41, BLUE], ['1.3 × home', 14.2, ORANGE], ['reserve', 7.4, '#ddd']], true, seg(p, 0, .1), ease(seg(p, .05, .4)));
+    bar(230, '700 m square (drone 1)', [['lanes + take-off', 68, BLUE], ['1.3 × home', 17.2, ORANGE], ['reserve', 7.4, '#ddd']], false, seg(p, .45, .55), ease(seg(p, .5, .85)));
+    T('GCS: "Too large. The largest square I can search with 2 drones is 570 metres."', 500, 370, { s: 14, al: seg(p, .9, 1) });
+    T('The same rule runs during flight: return home when  E_rem ≤ 1.3·E_home + 0.1·E_cap', 500, 410, { s: 12, c: MUTE, al: seg(p, .95, 1) });
+  } },
+
+{ chip: 'Take-off', ttl: '5. Take-off: each drone gets its own height layer', shape: 'MISSION over UDP  →  drone i climbs to  h = 20 + 7·(i − 1) m',
+  txt: ['The GCS sends each drone its lanes in a MISSION message over plain UDP (no ROS). Messages are acknowledged and resent if lost.',
+        'Every drone runs the same agent code. It flies the PX4 autopilot through MAVSDK and broadcasts its STATE (position, battery, mode) 5 times per second.',
+        'Drone 1 flies at 20 m, drone 2 at 27 m, a third at 34 m. Because the layers are 7 m apart, two drones can cross paths without a head-on conflict.',
+        'A higher drone sees a wider strip but smaller victims in the image.'],
+  draw(p) {
+    const gy = 380, sc = 8; line(40, gy, 960, gy, INK, 1); T('ground', 950, gy + 14, { s: 12, c: MUTE, a: 'right' });
+    label('Ground station', 50, 150, 150, 50, { f: '#fff', b: 1 });
+    [[20, BLUE, 470, 0], [27, ORANGE, 760, 1]].forEach(([h, c, x, i]) => {
+      const up = ease(seg(p, .2 + i * .1, .7 + i * .1)), y = gy - h * sc * up;
+      C.setLineDash([5, 5]); line(360, gy - h * sc, 950, gy - h * sc, c, .5); C.setLineDash([]); T(`layer ${i + 1}: ${h} m`, 946, gy - h * sc - 10, { s: 12, c, a: 'right' });
+      line(x, gy, x, y, c, .4); drone(x, y, c, 9); T(`drone ${i + 1}`, x, y - 26, { s: 13, c, b: 1 });
+    });
+    arrow(125, 150, 125, 96, { al: seg(p, 0, .2) }); label('MISSION to each drone (UDP, acknowledged)', 50, 60, 290, 36, { f: '#fff', al: seg(p, 0, .2), s: 12 });
+    arrow(125, 250, 125, 200, { al: seg(p, .5, .7) }); label('STATE from each drone, 5 per second', 50, 250, 260, 36, { f: '#fff', al: seg(p, .5, .7), s: 12 });
+    const al = seg(p, .85, 1); line(615, gy - 20 * sc, 615, gy - 27 * sc, INK, al, 2); T('7 m apart', 624, gy - 23.5 * sc, { s: 13, a: 'left', b: 1, al });
+    T('each drone agent:  MAVSDK → PX4 autopilot', 660, 78, { s: 13, al: seg(p, .6, .8) });
+  } },
+
+{ chip: 'Sweep', ttl: '6. The sweep: both drones fly their lanes', shape: 'lanes  →  camera footprint 47.4 × 35.6 m (at 20 m) covers the area',
+  txt: ['Each drone flies its lanes back and forth at about 5.9 m/s. The shaded band is the ground its camera has seen.',
+        'The rectangle around each drone is the camera footprint: 47.4 × 35.6 m at 20 m, about 3.7 cm per pixel.',
+        'Victims (dots) are unknown to the drones. A dot turns red when it first enters a footprint, which is when the detector gets its first chance.',
+        'Dot positions here are made up for the picture. In the tests, victims were placed by the world generator in worlds never used in development.',
+        'If a drone has to leave early on a battery return, it hands its unflown lanes to the nearest active drone.'],
+  draw(p) {
+    mapBox(); const q = ease(p);
+    C.save(); C.beginPath(); C.rect(MX, MY, MS, MS); C.clip(); for (let i = 0; i < 2; i++) partial(ROUTES[i], q, COL[i], SW[i] * PXM, .22); C.restore();
+    VICT.forEach(([x, y], k) => { const s = q >= SEEN[k][1]; C.fillStyle = s ? '#c53030' : '#555'; C.beginPath(); C.arc(x, y, 4, 0, 7); C.fill(); if (s) { C.strokeStyle = '#c53030'; C.lineWidth = 1.5; C.strokeRect(x - 8, y - 8, 16, 16); } });
+    for (let i = 0; i < 2; i++) { const [x, y] = partial(ROUTES[i], q, COL[i], 1.5, 1); const w = SW[i] * PXM, h = w * .75; box(x - w / 2, y - h / 2, w, h, { st: COL[i], lw: 1.5 }); drone(x, y, COL[i], 5); }
+    const n = SEEN.filter(s => q >= s[1]).length;
+    T('Sweep progress', 470, 60, { a: 'left', b: 1, s: 15 });
+    box(470, 80, 440, 22); C.fillStyle = INK; C.fillRect(470, 80, 440 * q, 22);
+    T(`area covered: ${Math.round(q * 100)}%`, 470, 124, { a: 'left', mono: 1, s: 13 });
+    T(`victims that entered a camera view: ${n} of ${VICT.length}`, 470, 150, { a: 'left', mono: 1, s: 13, c: '#c53030' });
+    [[BLUE, 'drone 1, 20 m, swath 47.4 m'], [ORANGE, 'drone 2, 27 m, swath 64.0 m']].forEach(([c, s], i) => { drone(482, 200 + i * 30, c, 5); T(s, 500, 200 + i * 30, { a: 'left', s: 13 }); });
+    C.fillStyle = '#555'; C.beginPath(); C.arc(482, 262, 4, 0, 7); C.fill(); T('victim, not yet in view', 500, 262, { a: 'left', s: 13 });
+    C.fillStyle = '#c53030'; C.beginPath(); C.arc(482, 290, 4, 0, 7); C.fill(); T('victim that has been in a camera view', 500, 290, { a: 'left', s: 13 });
+    T('next: what happens in one camera frame →', 470, 360, { a: 'left', s: 13, c: MUTE, al: seg(p, .9, 1) });
+  } },
+
+{ chip: 'Detect', ttl: '7. Detection: YOLO11n on each camera frame', shape: '1280 × 960 image, 1 per second  →  boxes with class and confidence',
+  txt: ['The downward camera gives one 1280 × 960 frame per second. A person at 20 m is only a few dozen pixels.',
+        'YOLO11n (a small detector) was fine-tuned on 7,330 image tiles from four training worlds. The labels came from the simulator automatically.',
+        'On 798 held-out frames: precision 0.94, recall 0.90 at the deployed threshold 0.35, and no false alarm on 332 empty frames. With the original COCO weights recall was 0.002: it cannot see people from above without fine-tuning.',
+        'Weak spot: recall drops to 0.64 for objects smaller than 16 pixels.',
+        'On the Pi 4 CPU the detector needs 1.7 s per frame, too slow for a 1 Hz camera, so the drone needs an accelerator for this step.'],
+  draw(p) {
+    const x0 = 50, y0 = 30, w = 480, h = 360;
+    C.fillStyle = '#7d8f55'; C.fillRect(x0, y0, w, h);
+    for (let i = 0; i < 220; i++) { C.fillStyle = ['#6c7f48', '#8b9a62', '#75683f', '#5f7340'][i % 4]; C.globalAlpha = .55; C.fillRect(x0 + rnd(i) * (w - 30), y0 + rnd(i + 500) * (h - 20), 12 + rnd(i + 9) * 30, 6 + rnd(i + 77) * 16); } C.globalAlpha = 1;
+    const px = x0 + 300, py = y0 + 210, person = (x, y, s) => { C.fillStyle = '#e8d23a'; C.beginPath(); C.ellipse(x, y, 3 * s, 7 * s, .4, 0, 7); C.fill(); C.fillStyle = '#3a3a3a'; C.beginPath(); C.arc(x - 3.2 * s, y - 7.5 * s, 2.4 * s, 0, 7); C.fill(); C.fillStyle = '#2f4a7a'; C.beginPath(); C.ellipse(x + 3.4 * s, y + 9 * s, 2.2 * s, 5 * s, .4, 0, 7); C.fill(); };
+    person(px, py, 1); box(x0, y0, w, h);
+    T('camera frame, 1280 × 960, from 20 m', x0 + w / 2, y0 + h + 16, { s: 12, c: MUTE });
+    // scan line then box
+    const sc = seg(p, 0, .4); if (sc < 1) line(x0, y0 + h * sc, x0 + w, y0 + h * sc, '#fff', .8, 2);
+    const b = ease(seg(p, .4, .55)); if (b > 0) { const s = 26 + (1 - b) * 60; box(px - s / 2, py - s / 2 + 1, s, s, { st: '#e53e3e', lw: 2.5 }); C.globalAlpha = b; C.fillStyle = '#fff'; C.fillRect(px + 14, py - 32, 84, 18); C.globalAlpha = 1; T('person 0.92', px + 18, py - 23, { a: 'left', s: 12, b: 1, c: '#c53030', al: b }); }
+    const z = seg(p, .55, .75); line(px + 13, py - 12, 600, 40, '#e53e3e', z * .6); line(px + 13, py + 14, 600, 240, '#e53e3e', z * .6);
+    C.globalAlpha = z; C.fillStyle = '#7d8f55'; C.fillRect(600, 40, 200, 200); C.globalAlpha = 1; if (z > 0) { C.save(); C.globalAlpha = z; person(700, 140, 6); C.restore(); box(600, 40, 200, 200, { st: '#e53e3e', lw: 2.5, al: z }); T('magnified', 700, 256, { s: 12, c: MUTE, al: z }); }
+    const t = seg(p, .75, 1);
+    [['precision', '0.94'], ['recall', '0.90'], ['recall under 16 px', '0.64'], ['false alarms, 332 empty frames', '0']].forEach(([a, v], i) => { T(a, 600, 300 + i * 26, { a: 'left', s: 13, al: t }); T(v, 950, 300 + i * 26, { a: 'right', mono: 1, s: 13, b: 1, al: t }); });
+    T('YOLO11n', 880, 60, { s: 15, b: 1, al: z }); T('threshold 0.35', 880, 82, { s: 12, c: MUTE, al: z });
+  } },
+
+{ chip: 'Locate', ttl: '8. Geolocation: from a pixel to a point on the ground', shape: 'box centre (u, v) + drone pose  →  ground position x̂  →  track  →  CANDIDATE',
+  txt: ['The centre of the box is turned into a ray leaving the camera (focal length 540 px). The ray is rotated by the drone\'s attitude and followed down to the ground: <code>x̂ = p + λ·r</code>.',
+        'The pose must be the one at the moment the frame was taken (interpolated at the frame\'s timestamp). Using the latest pose instead puts the point up to 6 m off, because the drone has moved on.',
+        'A detection is dropped if the drone was tilted more than 20°, or the point lands too far from the drone.',
+        'Sightings within 8 m of each other are the same <b>track</b>; its position is their running average. Mean error in the missions: 0.9 m.',
+        'A track seen twice at confidence ≥ 0.5 becomes a <b>CANDIDATE</b>.'],
+  draw(p) {
+    const gy = 350, dx = 170, dy = 80, gx = 300, a = seg(p, 0, .2), r = ease(seg(p, .2, .5));
+    line(40, gy, 460, gy, INK, 1); T('ground', 50, gy + 14, { s: 12, c: MUTE, a: 'left' });
+    C.globalAlpha = a; drone(dx, dy, BLUE, 9); C.globalAlpha = 1; T('drone at p  (20 m)', dx, dy - 28, { s: 12, c: BLUE, al: a });
+    C.setLineDash([4, 4]); line(dx, dy + 10, dx, gy, MUTE, a); C.setLineDash([]);
+    line(dx - 50, dy + 50, dx + 50, dy + 50, INK, a, 2); T('image', dx - 56, dy + 50, { s: 11, c: MUTE, a: 'right', al: a });
+    const ux = dx + (gx - dx) * (50 / (gy - dy)); C.fillStyle = '#e53e3e'; C.globalAlpha = a; C.fillRect(ux - 4, dy + 46, 8, 8); C.globalAlpha = 1; T('(u, v)', ux + 10, dy + 40, { s: 11, a: 'left', c: '#e53e3e', al: a });
+    line(dx, dy, dx + (gx - dx) * r, dy + (gy - dy) * r, '#e53e3e', 1, 2); T('ray r', (dx + gx) / 2 + 22, (dy + gy) / 2, { s: 12, c: '#e53e3e', al: r, a: 'left' });
+    if (r >= 1) { C.fillStyle = '#e53e3e'; C.beginPath(); C.arc(gx, gy, 6, 0, 7); C.fill(); T('x̂ = p + λ·r', gx, gy + 20, { s: 13, mono: 1, c: '#e53e3e' }); }
+    T('side view', 250, 30, { s: 12, c: MUTE });
+    // tracks
+    const cx = 730, cy = 190, t = seg(p, .5, .9), n = Math.floor(t * 6);
+    T('top view of the ground', cx, 30, { s: 12, c: MUTE, al: seg(p, .45, .55) });
+    C.setLineDash([5, 4]); C.globalAlpha = seg(p, .45, .55); C.strokeStyle = MUTE; C.beginPath(); C.arc(cx, cy, 96, 0, 7); C.stroke(); C.setLineDash([]); C.globalAlpha = 1; T('8 m', cx + 100, cy - 70, { s: 12, c: MUTE, a: 'left', al: seg(p, .45, .55) });
+    let mx = 0, my = 0; for (let i = 0; i < n; i++) { const x = cx + (rnd(i + 3) - .5) * 60, y = cy + (rnd(i + 40) - .5) * 60; mx += x; my += y; C.fillStyle = '#e53e3e'; C.globalAlpha = .7; C.beginPath(); C.arc(x, y, 5, 0, 7); C.fill(); C.globalAlpha = 1; }
+    if (n) { mx /= n; my /= n; line(mx - 9, my, mx + 9, my, INK, 1, 2); line(mx, my - 9, mx, my + 9, INK, 1, 2); T('+ = track (running mean)', cx, cy + 112, { s: 12 }); }
+    T(`sightings: ${n}`, cx, 310, { mono: 1, s: 13, al: t > 0 ? 1 : 0 });
+    label('seen twice at confidence ≥ 0.5  →  CANDIDATE', 540, 340, 380, 40, { f: n >= 2 ? '#e9f5ee' : '#fff', st: n >= 2 ? GREEN : LINE, lw: 2, al: seg(p, .55, .65), b: n >= 2, s: 13 });
+    T('mean error 0.9 m', cx, 400, { s: 12, c: MUTE, al: seg(p, .9, 1) });
+  } },
+
+{ chip: 'Confirm', ttl: '9. Evidence-based confirmation: is it really a victim?', shape: 'V frames with the spot in view, K of them with a detection  →  SELF / PEER / FINDER_ONLY',
+  txt: ['A single detection can be a false alarm, so a candidate is not reported straight away. Reporting every detection would have given 10 false alarms in the missions; confirmation removed all of them.',
+        'The finder keeps flying its lane and counts: V = frames where the spot is in view, K = frames that also have a detection within 8 m.',
+        '<b>SELF</b>: K ≥ 5 and K/V ≥ 0.75. Confirmed by the finder alone, with no detour. This was 15 of the 18 victims found.',
+        '<b>PEER</b>: otherwise the nearest free drone flies over, looks for 4 frames and hovers 10 s to mark the spot.',
+        '<b>FINDER_ONLY</b>: if the peer cannot see it (it flies higher, e.g. a victim under trees) but the finder\'s evidence is strong (K ≥ 3 and K/V ≥ 0.35, or K ≥ 8), it is still reported.',
+        'The first design always asked a second drone. That cost 28% of flight time and rejected real victims under canopy. Evidence mode found 18 of 20 against 15 of 20.'],
+  draw(p) {
+    const row = (y, ttl, hits, t, verdict, col, note) => {
+      T(ttl, 40, y - 18, { a: 'left', b: 1, s: 14 });
+      const n = Math.floor(t * hits.length + .001); let K = 0;
+      hits.forEach((h, i) => { const on = i < n; if (on && h) K++; box(40 + i * 46, y, 40, 40, { f: on ? (h ? '#e9f5ee' : '#f4f4f4') : '#fff', st: on ? (h ? GREEN : '#999') : LINE, lw: on ? 2 : 1 }); if (on) T(h ? '✓' : '·', 60 + i * 46, y + 20, { s: 18, c: h ? GREEN : MUTE }); });
+      T('one frame per second while the spot is in view', 40, y + 56, { a: 'left', s: 11, c: MUTE });
+      T(`V = ${n}   K = ${K}   K/V = ${n ? (K / n).toFixed(2) : '–'}`, 500, y + 20, { a: 'left', mono: 1, s: 14 });
+      const d = seg(t, .95, 1); if (d > 0) { label(verdict, 730, y - 2, 230, 44, { f: col === GREEN ? '#e9f5ee' : '#fdf1e3', st: col, lw: 2.5, b: 1, al: d, s: 13 }); T(note, 845, y + 58, { s: 12, c: MUTE, al: d }); }
+    };
+    row(50, 'Victim in the open', [1, 1, 0, 1, 1, 1, 1, 1], seg(p, 0, .35), 'SELF: report now', GREEN, 'K ≥ 5 and K/V ≥ 0.75, no detour');
+    row(170, 'Victim partly under trees', [1, 0, 1, 0, 0, 1, 0, 1, 0], seg(p, .38, .68), 'weak → ask a PEER', ORANGE, 'K/V below 0.75');
+    const a = seg(p, .7, .82), b = seg(p, .82, .92), c = seg(p, .92, 1);
+    label('nearest free drone re-observes: 4 frames', 40, 290, 300, 40, { f: '#fff', st: ORANGE, lw: 2, al: a, s: 13 });
+    arrow(340, 300, 400, 290, { al: b }); arrow(340, 320, 400, 345, { al: b });
+    label('seen → PEER: report, hover 10 s to mark', 400, 268, 320, 36, { f: '#e9f5ee', st: GREEN, al: b, s: 13 });
+    label('not seen, but K ≥ 3 and K/V ≥ 0.35 → FINDER_ONLY: report', 400, 330, 430, 36, { f: '#e9f5ee', st: GREEN, lw: c ? 2.5 : 1, al: b, s: 13, b: c > .5 });
+    T('here: K = 4, K/V = 0.44, peer sees nothing from 27 m  →  FINDER_ONLY', 615, 386, { s: 12, c: MUTE, al: c });
+    T('reported victims are broadcast, so no drone raises them again', 500, 420, { s: 12, c: MUTE, al: c });
+  } },
+
+{ chip: 'Safety + VFH+', ttl: '10. Always on: obstacle avoidance and the safety monitor', shape: '360° lidar → VFH+ steering (20 Hz)  ·  safety monitor (10 Hz)',
+  txt: ['<b>VFH+</b>: all flight goes through it. The lidar scan fills a ring of 72 sectors of 5°. Sectors near an obstacle are blocked (red), with a 2.5 m margin. The drone steers to the free sector closest to its goal, and prefers the one it used last so it does not zig-zag.',
+        'Speed is capped at <code>√(2a·(d_front − 3))</code> with a = 2 m/s², so the drone can always stop 3 m before whatever is in front. Smallest clearance on the obstacle course: 2.71 m.',
+        '<b>Safety monitor</b>: pure logic, 14 unit tests. It enforces the geofence (area + 50 m), a 100 m ceiling, the battery rule (return when E_rem ≤ 1.3·E_home + 10%, land at 5%) and separation (closer than 15 m and 4 m in height: the higher id yields).',
+        'Its return and land decisions are latched: no other part of the software can cancel them.',
+        'On the Pi: a VFH+ step takes 2.0 ms and a safety step 31 µs.'],
+  draw(p) {
+    box(40, 30, 440, 370, { f: '#f3f6ee' }); T('top view', 60, 46, { a: 'left', s: 12, c: MUTE });
+    const obs = [[250, 215, 34], [330, 140, 20]], goal = [440, 215], t = ease(p) * .6, sc = 4;      // stops beside the trees, so the blocked sectors stay visible        // 4 px per metre
+    const P = u => { const x = 70 + u * 370, y = 215 + 78 * Math.exp(-((x - 255) ** 2) / 5200); return [x, y]; };
+    obs.forEach(([x, y, r]) => { C.fillStyle = '#6b5b3a'; C.beginPath(); C.arc(x, y, r, 0, 7); C.fill(); }); T('trees', 250, 215, { s: 11, c: '#fff' });
+    C.fillStyle = GREEN; C.beginPath(); C.arc(...goal, 6, 0, 7); C.fill(); T('goal', goal[0], goal[1] - 16, { s: 12, c: GREEN });
+    C.strokeStyle = BLUE; C.lineWidth = 2; C.beginPath(); for (let u = 0; u <= t; u += .01) { const [x, y] = P(u); u ? C.lineTo(x, y) : C.moveTo(x, y); } C.stroke();
+    C.setLineDash([5, 5]); C.globalAlpha = .5; C.beginPath(); for (let u = t; u <= 1.001; u += .01) { const [x, y] = P(u); u > t ? C.lineTo(x, y) : C.moveTo(x, y); } C.stroke(); C.setLineDash([]); C.globalAlpha = 1;
+    const [x, y] = P(t), [x2, y2] = P(Math.min(1, t + .02)), head = Math.atan2(y2 - y, x2 - x);
+    for (let k = 0; k < 72; k++) {
+      const th = k * Math.PI / 36; let blocked = false;
+      for (const [ox, oy, r] of obs) { const d = Math.hypot(ox - x, oy - y), to = Math.atan2(oy - y, ox - x); if (d - r < 14 * sc * 1.6) { let diff = Math.abs(((th - to + 3 * Math.PI) % (2 * Math.PI)) - Math.PI); if (diff <= Math.asin(Math.min(1, (r + 12) / d)) + .044) blocked = true; } }
+      C.beginPath(); C.moveTo(x, y); C.arc(x, y, 52, th - .04, th + .04); C.closePath(); C.fillStyle = blocked ? 'rgba(229,62,62,.6)' : 'rgba(43,108,176,.16)'; C.fill();
+    }
+    arrow(x, y, x + 64 * Math.cos(head), y + 64 * Math.sin(head), { c: INK, lw: 2.5 }); drone(x, y, BLUE, 6);
+    T('ring = 72 lidar sectors of 5°,  red = blocked by the trees', 260, 366, { s: 12, c: MUTE }); T('arrow = chosen heading,  dashed = rest of the route', 260, 384, { s: 12, c: MUTE });
+    T('Safety monitor  (10 Hz)', 520, 48, { a: 'left', b: 1, s: 15 });
+    [['Geofence', 'search area + 50 m'], ['Ceiling', '100 m'], ['Battery', 'return at 1.3·E_home + 10%, land at 5%'], ['Separation', '< 15 m and < 4 m apart: higher id yields'], ['Stale peer', 'no descent off own layer if peer state > 3 s old'], ['Lost GCS', 'return to launch after the sweep']].forEach(([a, b], i) => { const al = seg(p, .1 + i * .12, .22 + i * .12); label(a, 520, 70 + i * 46, 110, 34, { f: '#fff', al, s: 13, b: 1 }); T(b, 642, 87 + i * 46, { a: 'left', s: 12.5, al }); });
+    T('return / land decisions are latched: nothing can cancel them', 520, 362, { a: 'left', s: 13, c: '#c53030', al: seg(p, .85, 1) });
+    T('speed ≤ √( 2a · (d_front − 3) )', 520, 392, { a: 'left', mono: 1, s: 13, c: BLUE, al: seg(p, .9, 1) });
+  } },
+
+{ chip: 'Report', ttl: '11. Report: victim positions go to the ground team', shape: 'confirmed victim  →  VICTIM message  →  map at the ground station',
+  txt: ['Each confirmed victim is sent to the ground station as a VICTIM message with its position, and appears on the operator\'s map.',
+        'The system does the <b>search</b> phase only: find, locate and confirm. People carry out the rescue.',
+        'Results on three unseen worlds (two drones, 500 m square): 18 of 20 victims found, no false report, 0.90 m mean position error, first report after 175 s.',
+        'Compared with always asking a second drone: 3 more victims, reports 1.9× sooner, 17% less flying.',
+        'With 3 paired runs the difference is consistent in every world but not yet statistically significant (sign test p = 0.25).',
+        'Limits: simulation only, flat ground, no thermal camera, so victims fully under canopy are missed.'],
+  draw(p) {
+    mapBox(); C.save(); C.beginPath(); C.rect(MX, MY, MS, MS); C.clip(); for (let i = 0; i < 2; i++) partial(ROUTES[i], 1, COL[i], SW[i] * PXM, .12); C.restore();
+    const shown = VICT.slice(0, 6);
+    shown.forEach(([x, y], k) => { const al = seg(p, k * .1, k * .1 + .12); if (al <= 0) return; line(x, y, 470, 70 + k * 30, '#c53030', al * .35); C.globalAlpha = al; C.strokeStyle = '#c53030'; C.lineWidth = 2; C.beginPath(); C.moveTo(x - 6, y - 6); C.lineTo(x + 6, y + 6); C.moveTo(x + 6, y - 6); C.lineTo(x - 6, y + 6); C.stroke(); C.globalAlpha = 1; T(`${k + 1}`, x + 12, y - 8, { s: 12, b: 1, c: '#c53030', al });
+      T(`VICTIM ${k + 1}   (${Math.round((x - MX) / PXM - 250)}, ${Math.round(250 - (y - MY) / PXM)}) m   ${['SELF', 'SELF', 'FINDER_ONLY', 'SELF', 'SELF', 'PEER'][k]}`, 478, 70 + k * 30, { a: 'left', mono: 1, s: 12.5, al }); });
+    T('Ground station: victim list', 478, 40, { a: 'left', b: 1, s: 14 });
+    const VX = VICT[6]; C.fillStyle = '#555'; C.beginPath(); C.arc(VX[0], VX[1], 4, 0, 7); C.fill(); T('missed (under canopy)', VX[0] - 8, VX[1] + 16, { s: 11, c: MUTE, a: 'right', al: seg(p, .6, .7) });
+    const t = seg(p, .7, .9); box(478, 262, 480, 128, { st: INK, al: t });
+    [['', 'evidence', 'always ask a peer'], ['victims found', '18 of 20', '15 of 20'], ['false reports', '0', '0'], ['first report', '175 s', '337 s'], ['flight time', '856 s', '1,033 s']].forEach((r, i) => r.forEach((s, j) => T(s, [492, 720, 880][j], 280 + i * 24, { a: j ? 'center' : 'left', s: 12.5, b: !i || j === 1, c: j === 2 ? MUTE : INK, al: t })));
+    T('search only: people carry out the rescue', 718, 414, { s: 13, b: 1, al: seg(p, .9, 1) });
+  } },
+];
+
+
+return STAGES; })();
+// ---------- player (three chapters, one flat list of steps)
+const CHAPTERS = [
+  { name: 'A. Edgent: voice to command frames', sub: 'Example (illustrative values): "take off to thirty metres, then fly north two hundred metres" · 3 s of audio', stages: CH_EDGENT },
+  { name: 'B. Inside a Mamba-3 block', sub: "Edgent's block: width 192, 6 heads × 64, state 16 · sizes and parameter counts are the real model's; the numbers drawn are illustrative", stages: CH_MAMBA },
+  { name: 'C. Search system: command to victim report', sub: 'Example: "search a five hundred metre square" · two drones · victim positions and bar values are illustrative', stages: CH_SAR },
+];
+const FLAT = []; CHAPTERS.forEach((c, ci) => c.stages.forEach((s, si) => FLAT.push({ s, ci, si })));
+let cur = 0, t0 = performance.now(), playing = false;
+const DUR = 6000, HOLD = 2500;
+const tabs = document.getElementById('tabs'), chips = document.getElementById('chips');
+CHAPTERS.forEach((c, i) => { const b = document.createElement('button'); b.textContent = c.name; b.onclick = () => go(FLAT.findIndex(f => f.ci === i)); tabs.appendChild(b); });
+function go(i) {
+  cur = clamp(i, 0, FLAT.length - 1); t0 = performance.now();
+  const { s, ci, si } = FLAT[cur];
+  document.getElementById('ttl').textContent = s.ttl;
+  document.getElementById('shape').textContent = s.shape;
+  document.getElementById('txt').innerHTML = '<ul>' + s.txt.map(x => `<li>${x}</li>`).join('') + '</ul>';
+  document.getElementById('sub').textContent = CHAPTERS[ci].sub;
+  [...tabs.children].forEach((b, j) => b.className = j === ci ? 'on' : '');
+  chips.innerHTML = '';
+  CHAPTERS[ci].stages.forEach((st, j) => { const b = document.createElement('button'); b.textContent = `${j + 1}. ${st.chip}`; b.className = j === si ? 'on' : j < si ? 'done' : ''; b.onclick = () => go(cur - si + j); chips.appendChild(b); });
+  document.getElementById('count').textContent = `${cur + 1} / ${FLAT.length}`;
+  document.getElementById('bar').style.width = `${(cur + 1) / FLAT.length * 100}%`;
+}
+function setPlay(v) { playing = v; document.getElementById('play').textContent = v ? '❚❚ Pause' : '▶ Play all'; }
+function fullscreen() { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
+document.getElementById('prev').onclick = () => go(cur - 1);
+document.getElementById('next').onclick = () => go(cur + 1);
+document.getElementById('replay').onclick = () => go(cur);
+document.getElementById('play').onclick = () => { setPlay(!playing); if (playing) go(cur); };
+document.getElementById('fs').onclick = fullscreen;
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight' || e.key === 'PageDown') go(cur + 1); else if (e.key === 'ArrowLeft' || e.key === 'PageUp') go(cur - 1);
+  else if (e.key === ' ') { e.preventDefault(); document.getElementById('play').click(); }
+  else if (e.key === 'f' || e.key === 'F') fullscreen();
+  else if (e.key === 'r' || e.key === 'R') go(cur);
+  else if ('123'.includes(e.key)) go(FLAT.findIndex(f => f.ci === +e.key - 1));
+});
+function frame(now) {
+  const el = now - t0, p = STATIC ?? clamp(el / DUR);
+  C.clearRect(0, 0, W, H);
+  FLAT[cur].s.draw(p);
+  if (playing && el > DUR + HOLD) { if (cur < FLAT.length - 1) go(cur + 1); else setPlay(false); }
+  requestAnimationFrame(frame);
+}
+// #5 opens step 5 of the whole deck; #5@1 opens it fully drawn (used for checking the page)
+const h = location.hash.slice(1).split('@'), STATIC = h[1] !== undefined ? +h[1] : null;
+go((+h[0] || 1) - 1);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
