@@ -384,6 +384,33 @@ const STAGES = [
     label('"confirm" → MISSION to drones', 770, 345, 205, 44, { f: '#1a1a1a', c: '#fff', al: m, s: 12 });
     T('below 0.7: nothing is executed and the operator is asked to repeat', 500, 415, { s: 12, c: MUTE, al: m });
   } },
+
+{ chip: 'Training-only heads', ttl: '12. Training only: the CTC and length heads', shape: 'E : 150 × 192  →  CTC head (Linear 192 → 4, every frame)  ·  length head (mean frame → 0 to 4)     1,737 parameters, dropped at inference',
+  txt: ['Two extra heads read the encoder output E <b>only during training</b>. They are not part of the path to the frames, and they are removed for inference, so they cost nothing on the Pi.',
+        '<b>CTC head</b> (loss weight 0.3): every frame picks one of NUM, UNIT, DIR or blank. CTC only knows the order of the tags in the transcript (here NUM UNIT DIR NUM UNIT), not which frames they are on, and rewards every frame alignment that gives that order.',
+        'Its effect: the encoder learns <b>where</b> numbers, units and directions are spoken. That helps the number reader find "thirty" and "two hundred" in the audio.',
+        '<b>Length head</b> (loss weight 0.5): from the average of all frames it predicts how many commands were said (0 to 4). It pushes the encoder to carry the chain length.',
+        'The gradients of both losses flow back into the encoder, which is the point. The heads themselves are thrown away.'],
+  draw(p) {
+    T('E', 66, 75, { s: 13, a: 'right', c: MUTE }); cells(X0, 55, N, CW, 40, cellEnv);
+    const m = seg(p, 0, .2);
+    arrow(500, 98, 500, 128, { al: m }); label('step queries → gate, action, roles, number reader → frames', 260, 128, 480, 34, { f: '#e9f5ee', st: GREEN, lw: 2, al: m, s: 13 });
+    T('used at inference', 760, 145, { s: 12, c: GREEN, a: 'left', al: m });
+    const c = seg(p, .2, .3); C.setLineDash([5, 4]); line(160, 98, 160, 200, MUTE, c, 1.5); line(860, 98, 860, 200, MUTE, c, 1.5); C.setLineDash([]);
+    T('CTC head: one tag per frame', 160, 214, { s: 13, b: 1, a: 'left', al: c }); T('length head: mean of all frames', 860, 214, { s: 13, b: 1, a: 'right', al: c });
+    const tags = j => (j >= 8 && j <= 10) || (j >= 21 && j <= 24) ? 'N' : (j >= 11 && j <= 12) || (j >= 25 && j <= 26) ? 'U' : (j >= 18 && j <= 19) ? 'D' : '';
+    const col = { N: BLUE, U: GREEN, D: ORANGE, '': '#e6e6e6' };
+    const t = seg(p, .3, .7), n = Math.floor(t * N);
+    for (let j = 0; j < n; j++) { const g = tags(j); C.fillStyle = col[g]; C.fillRect(X0 + j * CW, 232, CW - 2, 34); T(g || '·', X0 + j * CW + 13, 249, { s: 12, b: 1, c: g ? '#fff' : MUTE }); }
+    for (let j = 0; j < N; j++) { C.strokeStyle = INK; C.lineWidth = .8; C.globalAlpha = c; C.strokeRect(X0 + j * CW, 232, CW - 2, 34); C.globalAlpha = 1; }
+    T('N = NUM   U = UNIT   D = DIR   · = blank', X0, 282, { s: 12, c: MUTE, a: 'left', al: t });
+    T('"thirty"  "metres"', X0 + 10 * CW, 296, { s: 11, c: MUTE, al: t }); T('"north"', X0 + 18.5 * CW + 13, 296, { s: 11, c: MUTE, al: t }); T('"two hundred"  "metres"', X0 + 24 * CW, 296, { s: 11, c: MUTE, al: t });
+    const k = seg(p, .7, .85);
+    T('collapse repeats, drop blanks  →  NUM UNIT DIR NUM UNIT  =  the transcript\'s tags  ✓', 500, 326, { s: 14, b: 1, al: k });
+    const d = seg(p, .85, 1);
+    label('training only: both heads (1,737 parameters) are removed for inference', 210, 352, 580, 40, { f: '#fdecea', st: '#c53030', lw: 2, al: d, s: 14, b: 1 });
+    T('→ 2 commands', 852, 190, { s: 14, mono: 1, a: 'right', al: seg(p, .5, .7) });
+  } }
 ];
 
 
@@ -843,7 +870,8 @@ const CHAPTERS = [
 // core equations (the same ones kept on the slides), keyed by chapter and step number
 const EQ = [
   { 2: 'M = log₁₀( Fᵀ · |STFT(x)|² )', 6: 'U ← U + W_m · [ Mamba→(Ũ) ; R( Mamba←( R(Ũ) ) ) ]', 7: 'c_k = MHA( s_k , E ),     k = 1 … 4',
-    8: 'e_k = σ( wᵀ c_k + b ),     n = max{ k : e₁ … e_k ≥ 0.5 }', 11: 'c = min( e₁ … e_n ,  1 − e_{n+1} ,  P(every choice) ),     execute only if c ≥ 0.7' },
+    8: 'e_k = σ( wᵀ c_k + b ),     n = max{ k : e₁ … e_k ≥ 0.5 }', 11: 'c = min( e₁ … e_n ,  1 − e_{n+1} ,  P(every choice) ),     execute only if c ≥ 0.7',
+    12: 'L_CTC = − log Σ_{π ∈ B⁻¹(y)} Π_t p( π_t | x_t ),     B = merge repeats, drop blanks' },
   { 4: 'α_t = exp( A_t · Δ_t )  ∈ (0, 1)', 6: 'S_t = α_t · S_{t−1}  +  (1 − λ_t) · Δ_t · α_t · x_{t−1} k_{t−1}ᵀ  +  λ_t · Δ_t · x_t k_tᵀ',
     7: 'y_t = S_t · q_t + D · x_t', 8: 'U ← U + W_m · [ Y→ ; Y← ]' },
   { 3: 'w(h) = 2h · tan(φ_h / 2),     s = 0.8 · w(h)', 4: 'E_plan + 1.3 · E_home + 0.1 · E_cap  ≤  E_cap = 74 Wh', 8: 'x̂ = p + λ · r,     λ = − p_z / r_z',
