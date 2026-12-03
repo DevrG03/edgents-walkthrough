@@ -21,6 +21,9 @@
   #ctl button:hover { background:var(--soft); }
   #ctl span { color:var(--mute); font-size:13px; margin-left:auto; }
   #panel { padding-top:10px; }
+  #eq { font:19px Georgia, 'Times New Roman', serif; background:#f7f8fa; border-left:4px solid var(--ink); padding:9px 14px; margin:6px 0 8px; white-space:pre-wrap; }
+  #eq:empty { display:none; } #eq sub { font-size:.72em; } #eq .lbl { font:12px Georgia, serif; color:var(--mute); display:block; margin-bottom:2px; }
+  :fullscreen #eq { font-size:24px; }
   #tabs { display:flex; gap:8px; margin:8px 0 6px; flex-wrap:wrap; }
   #tabs button { font:bold 14px Georgia, serif; padding:7px 14px; border:1.5px solid var(--ink); background:#fff; color:var(--ink); border-radius:4px; cursor:pointer; }
   #tabs button.on { background:var(--ink); color:#fff; }
@@ -53,7 +56,7 @@
   <span>Keys: ← → step · space play · R replay · F fullscreen · 1 2 3 chapters</span>
 </div>
 <div id="track"><div id="bar"></div></div>
-<div id="panel"><h2 id="ttl"></h2><div id="shape"></div><div id="txt"></div></div>
+<div id="panel"><h2 id="ttl"></h2><div id="shape"></div><div id="eq"></div><div id="txt"></div></div>
 </main>
 <script>
 const W = 1000, H = 440, INK = '#1a1a1a', MUTE = '#666', BLUE = '#2b6cb0', ORANGE = '#c05621', GREEN = '#2f855a', LINE = '#d0d0d0';
@@ -488,7 +491,7 @@ const STAGES = [
     T('time  →', 480, 405, { s: 12, c: MUTE });
   } },
 
-{ chip: 'State update', ttl: '6. The memory update, frame by frame', shape: 'S_t  =  α_t·S_{t−1}  +  (1 − λ_t)·Δ_t·α_t · x_{t−1}K_{t−1}ᵀ  +  λ_t·Δ_t · x_t K_tᵀ',
+{ chip: 'State update', ttl: '6. The memory update, frame by frame', shape: 'state S : 64 × 16 per head, updated once per frame',
   txt: ['The state S is a table: rows are the 64 channels of x, columns are the 16 channels of K. Shown here as 16 × 16 for space; blue and orange are positive and negative values.',
         'At every frame three things happen: (1) the old S fades by α; (2) the <b>previous</b> frame is written in with weight (1 − λ)Δα; (3) the <b>current</b> frame is written in with weight λΔ.',
         '"Written in" means the <b>outer product</b> of x (a column of 64 numbers) and K (a row of 16): every channel of x is stored against every channel of K.',
@@ -514,7 +517,7 @@ const STAGES = [
     cells(X0, 345, N, CW, 26, cellEnv); box(X0 + f * CW - 1, 343, CW, 30, { st: ORANGE, lw: 2.5 }); T('frames of the clip (30 drawn)', 500, 395, { s: 12, c: MUTE });
   } },
 
-{ chip: 'Read and gate', ttl: '7. Reading the memory and the output gate', shape: 'y_t = S_t·q_t + D·x_t     →     y_t ⊙ SiLU(z_t)     →     6 heads joined (384)     →     out_proj  →  192',
+{ chip: 'Read and gate', ttl: '7. Reading the memory and the output gate', shape: 'S (64 × 16) · q (16)  →  64  →  SiLU(z) gate  →  6 heads joined (384)  →  out_proj  →  192',
   txt: ['<b>Read</b>: the query q_t picks information out of the state: <code>S_t · q_t</code>. A matrix of 64 × 16 times a vector of 16 gives 64 numbers.',
         '<b>Skip term</b>: <code>D·x_t</code> adds the current frame directly (D is a learned number per head), so the frame is never lost entirely.',
         '<b>Gate</b>: the result is multiplied by SiLU(z_t). SiLU(a) = a · sigmoid(a) is a smooth gate: close to 0 for negative z, passes positive values. It plays the role of the output gate in a GRU.',
@@ -644,7 +647,7 @@ const STAGES = [
     T('lanes = ⌈ strip / (0.8 · swath) ⌉ = 6', 720, 404, { mono: 1, s: 13, c: BLUE, al: seg(p, .6, .8) });
   } },
 
-{ chip: 'Energy check', ttl: '4. Energy check: can the batteries finish this mission?', shape: 'E_plan + 1.3·E_home + 0.1·E_cap  ≤  E_cap = 74 Wh',
+{ chip: 'Energy check', ttl: '4. Energy check: can the batteries finish this mission?', shape: 'cost of the whole plan, plus the trip home and a reserve, against the 74 Wh battery',
   txt: ['Before any lane is sent, each drone\'s plan is costed with a power model: <code>P = 180 + v² + 25·max(climb, 0)</code> watts (1.5 kg quad, 74 Wh battery).',
         'E_plan covers take-off, transit, all lanes at the measured 5.9 m/s and a 120 s budget for confirmations.',
         'On top of that the drone must still be able to fly home from its <i>last</i> waypoint with a 30% margin, and keep 10% of the battery in reserve.',
@@ -837,6 +840,16 @@ const CHAPTERS = [
   { name: 'B. Inside a Mamba-3 block', sub: "Edgent's block: width 192, 6 heads × 64, state 16 · sizes and parameter counts are the real model's; the numbers drawn are illustrative", stages: CH_MAMBA },
   { name: 'C. Search system: command to victim report', sub: 'Example: "search a five hundred metre square" · two drones · victim positions and bar values are illustrative', stages: CH_SAR },
 ];
+// core equations (the same ones kept on the slides), keyed by chapter and step number
+const EQ = [
+  { 2: 'M = log₁₀( Fᵀ · |STFT(x)|² )', 6: 'U ← U + W_m · [ Mamba→(Ũ) ; R( Mamba←( R(Ũ) ) ) ]', 7: 'c_k = MHA( s_k , E ),     k = 1 … 4',
+    8: 'e_k = σ( wᵀ c_k + b ),     n = max{ k : e₁ … e_k ≥ 0.5 }', 11: 'c = min( e₁ … e_n ,  1 − e_{n+1} ,  P(every choice) ),     execute only if c ≥ 0.7' },
+  { 4: 'α_t = exp( A_t · Δ_t )  ∈ (0, 1)', 6: 'S_t = α_t · S_{t−1}  +  (1 − λ_t) · Δ_t · α_t · x_{t−1} k_{t−1}ᵀ  +  λ_t · Δ_t · x_t k_tᵀ',
+    7: 'y_t = S_t · q_t + D · x_t', 8: 'U ← U + W_m · [ Y→ ; Y← ]' },
+  { 3: 'w(h) = 2h · tan(φ_h / 2),     s = 0.8 · w(h)', 4: 'E_plan + 1.3 · E_home + 0.1 · E_cap  ≤  E_cap = 74 Wh', 8: 'x̂ = p + λ · r,     λ = − p_z / r_z',
+    9: 'SELF if  K ≥ 5  and  K / V ≥ 0.75,  else ask a peer', 10: 'v ≤ √( 2a · (d_front − 3) ),     a = 2 m/s²' },
+];
+const sub = s => s.replace(/_\{([^}]*)\}/g, '<sub>$1</sub>').replace(/_([A-Za-z0-9α-ωΔΦ]+)/g, '<sub>$1</sub>');
 const FLAT = []; CHAPTERS.forEach((c, ci) => c.stages.forEach((s, si) => FLAT.push({ s, ci, si })));
 let cur = 0, t0 = performance.now(), playing = false;
 const DUR = 6000, HOLD = 2500;
@@ -847,6 +860,7 @@ function go(i) {
   const { s, ci, si } = FLAT[cur];
   document.getElementById('ttl').textContent = s.ttl;
   document.getElementById('shape').textContent = s.shape;
+  const e = EQ[ci][si + 1]; document.getElementById('eq').innerHTML = e ? '<span class="lbl">core equation</span>' + sub(e) : '';
   document.getElementById('txt').innerHTML = '<ul>' + s.txt.map(x => `<li>${x}</li>`).join('') + '</ul>';
   document.getElementById('sub').textContent = CHAPTERS[ci].sub;
   [...tabs.children].forEach((b, j) => b.className = j === ci ? 'on' : '');
