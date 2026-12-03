@@ -410,6 +410,55 @@ const STAGES = [
     const d = seg(p, .85, 1);
     label('training only: both heads (1,737 parameters) are removed for inference', 210, 352, 580, 40, { f: '#fdecea', st: '#c53030', lw: 2, al: d, s: 14, b: 1 });
     T('→ 2 commands', 852, 190, { s: 14, mono: 1, a: 'right', al: seg(p, .5, .7) });
+  } },
+
+{ chip: 'How CTC works', ttl: '13. How CTC works: every alignment, summed', shape: 'per-frame probabilities over {blank, NUM, UNIT}  →  all paths that collapse to the target  →  p(y | x)  →  loss = −log p',
+  txt: ['A toy example: 8 frames, target tags <b>NUM UNIT</b>. Each frame gives probabilities over blank, NUM and UNIT (top). Numbers are made up to show the mechanics.',
+        'The grid (trellis) has one row per symbol of the target with blanks around it: <code>blank NUM blank UNIT blank</code>. A <b>path</b> picks one row per frame, moving right; it may stay, step down one row, or skip a blank between two different tags.',
+        'Every path that ends in the last two rows collapses to NUM UNIT (merge repeats, drop blanks). Three are drawn; the red one collapses to just NUM and does not count. A path\'s probability is the product of its frames\' probabilities.',
+        'There are too many paths to list (4¹⁵⁰ in a real clip), so the <b>forward algorithm</b> fills the grid column by column: each cell adds the cells it can come from and multiplies by its frame\'s probability. That is the sum over all paths, in T × 5 steps.',
+        'Loss = −log p(y | x). Training raises the probability of all good alignments at once, so the frames learn where the tags are without anyone marking them.'],
+  draw(p) {
+    const P = [[.8, .15, .05], [.3, .65, .05], [.2, .75, .05], [.7, .2, .1], [.3, .1, .6], [.2, .05, .75], [.6, .05, .35], [.85, .05, .1]];
+    const L = [0, 1, 0, 2, 0], LN = ['blank', 'NUM', 'blank', 'UNIT', 'blank'], SYM = ['·', 'N', 'U'], TC = ['#bbb', BLUE, GREEN];
+    const cx = t => 255 + t * 88, ry = s => 168 + s * 46;
+    // per-frame probabilities
+    const a0 = seg(p, 0, .12);
+    T('frame', 205, 30, { s: 12, c: MUTE, a: 'right', al: a0 });
+    ['blank', 'NUM', 'UNIT'].forEach((n, k) => T(n, 205, 52 + k * 22, { s: 12, a: 'right', c: TC[k], b: k > 0, al: a0 }));
+    for (let t = 0; t < 8; t++) { T(String(t + 1), cx(t), 30, { s: 12, c: MUTE, al: a0 }); for (let k = 0; k < 3; k++) { const v = P[t][k]; C.globalAlpha = a0 * (.12 + .8 * v); C.fillStyle = TC[k]; C.fillRect(cx(t) - 34, 42 + k * 22, 68, 19); C.globalAlpha = 1; T(v.toFixed(2), cx(t), 52 + k * 22, { s: 11, mono: 1, al: a0 }); } }
+    // trellis
+    const a1 = seg(p, .1, .18);
+    LN.forEach((n, s) => T(n, 205, ry(s), { s: 13, a: 'right', b: L[s] > 0, c: TC[L[s]], al: a1 }));
+    for (let t = 0; t < 7; t++) for (let s = 0; s < 5; s++) for (const d of [0, 1, 2]) { const s2 = s + d; if (s2 > 4 || (d === 2 && (L[s2] === 0 || L[s2] === L[s]))) continue; line(cx(t), ry(s), cx(t + 1), ry(s2), '#d6d6d6', a1, 1); }
+    // forward algorithm
+    const A = [[P[0][0], P[0][1], 0, 0, 0]];
+    for (let t = 1; t < 8; t++) A.push(L.map((l, s) => (A[t - 1][s] + (s > 0 ? A[t - 1][s - 1] : 0) + (s > 1 && l !== 0 && l !== L[s - 2] ? A[t - 1][s - 2] : 0)) * P[t][l]));
+    const fw = seg(p, .52, .9), col = Math.floor(fw * 8.999) - 1 + (fw > 0 ? 1 : 0);
+    for (let t = 0; t < 8; t++) for (let s = 0; s < 5; s++) {
+      const shown = fw > 0 && t <= col, v = A[t][s];
+      C.globalAlpha = a1; C.fillStyle = shown ? (v > 0 ? `rgba(43,108,176,${.15 + .85 * Math.min(1, v / .5)})` : '#f4f4f4') : '#fff'; C.beginPath(); C.arc(cx(t), ry(s), 17, 0, 7); C.fill(); C.strokeStyle = shown && t === col && fw < 1 ? ORANGE : '#999'; C.lineWidth = shown && t === col && fw < 1 ? 2.5 : 1; C.stroke(); C.globalAlpha = 1;
+      if (shown) T(v === 0 ? '0' : v < .001 ? v.toExponential(0) : v.toFixed(3).replace(/^0/, ''), cx(t), ry(s), { s: 9.5, mono: 1, c: v > .25 ? '#fff' : INK });
+    }
+    // example paths
+    const paths = [[[0, 1, 1, 2, 3, 3, 4, 4], ORANGE], [[1, 1, 2, 2, 3, 3, 3, 4], '#805ad5'], [[0, 0, 1, 2, 2, 3, 3, 3], GREEN], [[0, 1, 1, 1, 2, 2, 2, 2], '#c53030']];
+    const ps = seg(p, .18, .52), which = Math.min(3, Math.floor(ps * 4)), q = (ps * 4) % 1;
+    if (ps > 0 && fw === 0) {
+      const [path, c] = paths[which], n = Math.max(1, Math.ceil(ease(Math.min(1, q * 1.6)) * 8));
+      C.strokeStyle = c; C.lineWidth = 4; C.globalAlpha = .85; C.beginPath(); for (let t = 0; t < n; t++) { t ? C.lineTo(cx(t), ry(path[t])) : C.moveTo(cx(t), ry(path[t])); } C.stroke(); C.globalAlpha = 1;
+      for (let t = 0; t < n; t++) { C.fillStyle = c; C.beginPath(); C.arc(cx(t), ry(path[t]), 6, 0, 7); C.fill(); }
+      const raw = path.map(s => SYM[L[s]]), prob = path.reduce((m, s, t) => m * P[t][L[s]], 1);
+      let out = []; raw.forEach((r, i) => { if (r !== '·' && r !== raw[i - 1]) out.push(r === 'N' ? 'NUM' : 'UNIT'); });
+      const ok = which < 3;
+      if (n === 8) { T(`path ${which + 1}:   ${raw.join(' ')}   →   ${out.join(' ')}   ${ok ? '✓ counts' : '✗ wrong sequence, not counted'}`, 255, 408, { s: 14, a: 'left', b: 1, c: ok ? INK : '#c53030' }); T(`probability = product of its frames = ${prob.toFixed(4)}`, 255, 428, { s: 12, a: 'left', c: MUTE }); }
+    }
+    if (fw > 0) {
+      T(fw < 1 ? `forward algorithm: column ${col + 1} of 8   (each cell = sum of cells it can come from × its frame's probability)` : '', 255, 408, { s: 13, a: 'left' });
+      const e = seg(p, .9, 1);
+      if (e > 0) { const py = A[7][3] + A[7][4]; [3, 4].forEach(s => { C.strokeStyle = ORANGE; C.lineWidth = 3; C.globalAlpha = e; C.beginPath(); C.arc(cx(7), ry(s), 21, 0, 7); C.stroke(); C.globalAlpha = 1; });
+        T(`p(NUM UNIT | x) = ${A[7][3].toFixed(3)} + ${A[7][4].toFixed(3)} = ${py.toFixed(3)}      loss = −log p = ${(-Math.log(py)).toFixed(2)}`, 255, 412, { s: 15, a: 'left', b: 1, al: e }); }
+    }
+    T('start', cx(0), 392, { s: 11, c: MUTE, al: a1 }); T('end: last two rows', cx(7), 392, { s: 11, c: MUTE, al: a1 });
   } }
 ];
 
@@ -871,7 +920,8 @@ const CHAPTERS = [
 const EQ = [
   { 2: 'M = log₁₀( Fᵀ · |STFT(x)|² )', 6: 'U ← U + W_m · [ Mamba→(Ũ) ; R( Mamba←( R(Ũ) ) ) ]', 7: 'c_k = MHA( s_k , E ),     k = 1 … 4',
     8: 'e_k = σ( wᵀ c_k + b ),     n = max{ k : e₁ … e_k ≥ 0.5 }', 11: 'c = min( e₁ … e_n ,  1 − e_{n+1} ,  P(every choice) ),     execute only if c ≥ 0.7',
-    12: 'L_CTC = − log Σ_{π ∈ B⁻¹(y)} Π_t p( π_t | x_t ),     B = merge repeats, drop blanks' },
+    12: 'L_CTC = − log Σ_{π ∈ B⁻¹(y)} Π_t p( π_t | x_t ),     B = merge repeats, drop blanks',
+    13: 'α_t(s) = [ α_{t−1}(s) + α_{t−1}(s−1) + α_{t−1}(s−2) ] · p_t(l′_s),     p(y | x) = α_T(S) + α_T(S−1)' },
   { 4: 'α_t = exp( A_t · Δ_t )  ∈ (0, 1)', 6: 'S_t = α_t · S_{t−1}  +  (1 − λ_t) · Δ_t · α_t · x_{t−1} k_{t−1}ᵀ  +  λ_t · Δ_t · x_t k_tᵀ',
     7: 'y_t = S_t · q_t + D · x_t', 8: 'U ← U + W_m · [ Y→ ; Y← ]' },
   { 3: 'w(h) = 2h · tan(φ_h / 2),     s = 0.8 · w(h)', 4: 'E_plan + 1.3 · E_home + 0.1 · E_cap  ≤  E_cap = 74 Wh', 8: 'x̂ = p + λ · r,     λ = − p_z / r_z',
